@@ -433,6 +433,37 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/pure/3.mp3"), plan.playlists["dnb"])
         self.assertIn(Path("/m/split/6.mp3"), plan.unsorted)
 
+    def test_reverse_station_scoring_places_unsampled_track_with_2plus_hits(self):
+        recs = [
+            TrackRecord(Path("/m/a/1.mp3"), "a", "1", "https://soundcloud.com/a/1"),
+            TrackRecord(Path("/m/a/2.mp3"), "a", "2", "https://soundcloud.com/a/2"),
+            TrackRecord(Path("/m/b/3.mp3"), "b", "3", "https://soundcloud.com/b/3"),
+            TrackRecord(Path("/m/b/4.mp3"), "b", "4", "https://soundcloud.com/b/4"),
+            TrackRecord(Path("/m/split/9.mp3"), "split", "9", "https://soundcloud.com/split/9"),
+        ]
+        meta = {
+            1: SCTrack(1, "https://soundcloud.com/a/1", "a", "1", "dnb", []),
+            2: SCTrack(2, "https://soundcloud.com/a/2", "a", "2", "dnb", []),
+            3: SCTrack(3, "https://soundcloud.com/b/3", "b", "3", "phonk", []),
+            4: SCTrack(4, "https://soundcloud.com/b/4", "b", "4", "phonk", []),
+            9: SCTrack(9, "https://soundcloud.com/split/9", "split", "9", "dnb", []),
+        }
+        stations = {
+            1: [1, 2, 9, 100],
+            2: [1, 2, 9, 101],
+            3: [3, 4, 200],
+            4: [3, 4, 201],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 3: recs[2], 4: recs[3]},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/split/9.mp3"), plan.playlists["dnb"])
+        self.assertNotIn(Path("/m/split/9.mp3"), plan.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()

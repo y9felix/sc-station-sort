@@ -67,11 +67,10 @@ def _build_record_mappings(
                 url_to_id.setdefault(norm, sc_id)
 
     for sc_id, meta in crawl.track_meta.items():
-        if sc_id in crawl.local_by_id or sc_id in station_sets:
-            if meta.url:
-                norm = normalize_sc_url(meta.url) or meta.url.strip()
-                if norm:
-                    url_to_id.setdefault(norm, sc_id)
+        if meta.url:
+            norm = normalize_sc_url(meta.url) or meta.url.strip()
+            if norm:
+                url_to_id.setdefault(norm, sc_id)
 
     record_sc_id: dict[Path, int] = {}
     for rec in records:
@@ -595,9 +594,18 @@ def build_playlists(
     for (rec, tset, _), (_, qualifying) in zip(record_profiles, record_clusters):
         kept = [k for k, _ in qualifying if k in surviving]
         if not kept and tset is None and rec.sc_url:
-            inferred_k = inferred_artist_cluster.get(_norm_artist(rec.artist))
-            if inferred_k is not None:
-                kept = [inferred_k]
+            sc_id = record_sc_id.get(rec.path)
+            tot_hits = total_tf.get(sc_id, 0) if sc_id is not None else 0
+            if sc_id is not None and tot_hits >= 2:
+                kept = [
+                    k
+                    for k in surviving
+                    if cluster_tf[k].get(sc_id, 0) / tot_hits >= confidence
+                ]
+            if not kept:
+                inferred_k = inferred_artist_cluster.get(_norm_artist(rec.artist))
+                if inferred_k is not None:
+                    kept = [inferred_k]
         if not kept:
             unsorted.append(rec.path)
         else:
