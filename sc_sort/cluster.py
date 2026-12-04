@@ -438,6 +438,7 @@ def build_playlists(
     min_clusters: int = 5,
     max_clusters: int = 20,
     confidence: float = 0.25,
+    artist_purity: float = 0.75,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
@@ -586,7 +587,7 @@ def build_playlists(
         if not cc:
             continue
         best_k, best_count = max(cc.items(), key=lambda item: (item[1], -item[0]))
-        if best_count >= 2 and best_count / total_sampled >= 0.75:
+        if best_count >= 2 and best_count / total_sampled >= artist_purity:
             inferred_artist_cluster[norm_art] = best_k
 
     unsorted: list[Path] = []

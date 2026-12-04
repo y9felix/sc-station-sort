@@ -61,6 +61,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Minimum cluster assignment confidence threshold (default: 0.25)",
     )
     parser.add_argument(
+        "--artist-purity",
+        type=float,
+        default=0.75,
+        help="Minimum fraction of an artist's sampled tracks in one cluster to propagate unsampled tracks (default: 0.75)",
+    )
+    parser.add_argument(
         "--m3u8gen",
         type=Path,
         default=Path("~/.local/bin/m3u8gen"),
@@ -94,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         min_clusters=args.min_clusters,
         max_clusters=args.max_clusters,
         confidence=args.confidence,
+        artist_purity=args.artist_purity,
     )
     try:
         counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)
