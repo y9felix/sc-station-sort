@@ -1,0 +1,600 @@
+import math
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from sc_sort.crawler import CrawlResult
+from sc_sort.indexer import TrackRecord, normalize_sc_url
+
+
+@dataclass(slots=True)
+class PlaylistPlan:
+    playlists: dict[str, list[Path]]
+    unsorted: list[Path]
+
+
+def sanitize_genre_name(raw: str) -> str:
+    text = (
+        unicodedata.normalize("NFKD", str(raw))
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    text = text.lower().replace("&", " and ")
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text or "genre"
+
+
+def _normalize_token(raw: str) -> str | None:
+    text = (
+        unicodedata.normalize("NFKD", str(raw))
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    ).lower()
+    if not re.search(r"[a-z0-9]", text):
+        return None
+    return sanitize_genre_name(raw)
+
+
+def _norm_artist(artist: str) -> str:
+    return artist.strip().lower()
+
+
+def _dedupe_paths(paths: list[Path]) -> list[Path]:
+    seen: set[Path] = set()
+    result: list[Path] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def _build_record_mappings(
+    records: list[TrackRecord],
+    crawl: CrawlResult,
+    station_sets: dict[int, set[int]],
+) -> tuple[dict[Path, int], dict[str, list[int]], set[str]]:
+    path_to_id: dict[Path, int] = {}
+    url_to_id: dict[str, int] = {}
+
+    for sc_id, rec in crawl.local_by_id.items():
+        path_to_id[rec.path] = sc_id
+        if rec.sc_url:
+            norm = normalize_sc_url(rec.sc_url) or rec.sc_url.strip()
+            if norm:
+                url_to_id.setdefault(norm, sc_id)
+
+    for sc_id, meta in crawl.track_meta.items():
+        if sc_id in crawl.local_by_id or sc_id in station_sets:
+            if meta.url:
+                norm = normalize_sc_url(meta.url) or meta.url.strip()
+                if norm:
+                    url_to_id.setdefault(norm, sc_id)
+
+    record_sc_id: dict[Path, int] = {}
+    for rec in records:
+        if not rec.sc_url:
+            continue
+        sc_id = path_to_id.get(rec.path)
+        if sc_id is None:
+            norm = normalize_sc_url(rec.sc_url) or rec.sc_url.strip()
+            sc_id = url_to_id.get(norm)
+        if sc_id is not None:
+            record_sc_id[rec.path] = sc_id
+
+    artist_sampled_ids: dict[str, list[int]] = {}
+    seen_artist_ids: dict[str, set[int]] = {}
+    for sc_id, rec in crawl.local_by_id.items():
+        if sc_id not in station_sets:
+            continue
+        norm_art = _norm_artist(rec.artist)
+        if not norm_art:
+            continue
+        seen = seen_artist_ids.setdefault(norm_art, set())
+        if sc_id not in seen:
+            seen.add(sc_id)
+            artist_sampled_ids.setdefault(norm_art, []).append(sc_id)
+
+    consistent_norm = {_norm_artist(a) for a in crawl.consistent_artists if _norm_artist(a)}
+    return record_sc_id, artist_sampled_ids, consistent_norm
+
+
+def _build_idf_graph(
+    sampled_ids: list[int],
+    station_sets: dict[int, set[int]],
+    idf: dict[int, float],
+) -> tuple[list[dict[int, float]], float]:
+    n = len(sampled_ids)
+    adj: list[dict[int, float]] = [{} for _ in range(n)]
+    postings: dict[int, list[tuple[int, float]]] = {}
+
+    for idx, sid in enumerate(sampled_ids):
+        tset = station_sets[sid]
+        norm_sq = sum(idf[tid] * idf[tid] for tid in tset)
+        if norm_sq <= 0.0:
+            continue
+        norm = math.sqrt(norm_sq)
+        for tid in tset:
+            postings.setdefault(tid, []).append((idx, idf[tid] / norm))
+
+    for entries in postings.values():
+        if len(entries) < 2:
+            continue
+        for i in range(len(entries)):
+            u, wu = entries[i]
+            for j in range(i + 1, len(entries)):
+                v, wv = entries[j]
+                weight = wu * wv
+                if weight > 0.0:
+                    adj[u][v] = adj[u].get(v, 0.0) + weight
+                    adj[v][u] = adj[v].get(u, 0.0) + weight
+
+    two_m = sum(sum(nbrs.values()) for nbrs in adj)
+    return adj, two_m
+
+
+def _louvain(adj: list[dict[int, float]], n: int, gamma: float) -> list[list[int]]:
+    if n == 0:
+        return []
+    two_m = sum(sum(nbrs.values()) for nbrs in adj)
+    if two_m <= 0.0:
+        return [[i] for i in range(n)]
+
+    cur_n = n
+    cur_adj: list[dict[int, float]] = [dict(nbrs) for nbrs in adj]
+    self_loops = [0.0] * cur_n
+    deg = [sum(nbrs.values()) for nbrs in cur_adj]
+    members = [[i] for i in range(cur_n)]
+
+    while True:
+        comm = list(range(cur_n))
+        tot = list(deg)
+        moved_any = False
+
+        for _ in range(50):
+            moved_pass = False
+            for u in range(cur_n):
+                ku = deg[u]
+                if ku <= 0.0:
+                    continue
+                cu = comm[u]
+                tot[cu] -= ku
+
+                nbr_weights: dict[int, float] = {}
+                for v, w in cur_adj[u].items():
+                    cv = comm[v]
+                    nbr_weights[cv] = nbr_weights.get(cv, 0.0) + w
+
+                best_c = cu
+                best_gain = nbr_weights.get(cu, 0.0) - gamma * (ku * tot[cu]) / two_m
+
+                for c, kin in nbr_weights.items():
+                    if c == cu:
+                        continue
+                    gain = kin - gamma * (ku * tot[c]) / two_m
+                    if gain > best_gain + 1e-12:
+                        best_gain = gain
+                        best_c = c
+
+                if best_gain < -1e-12 and tot[cu] > 0.0:
+                    for cand in range(cur_n):
+                        if tot[cand] == 0.0:
+                            best_c = cand
+                            break
+
+                comm[u] = best_c
+                tot[best_c] += ku
+                if best_c != cu:
+                    moved_pass = True
+                    moved_any = True
+
+            if not moved_pass:
+                break
+
+        unique_comms = sorted(set(comm), key=lambda c: comm.index(c))
+        if not moved_any or len(unique_comms) == cur_n:
+            break
+
+        remap = {c: idx for idx, c in enumerate(unique_comms)}
+        next_n = len(unique_comms)
+        next_members: list[list[int]] = [[] for _ in range(next_n)]
+        next_self = [0.0] * next_n
+        next_adj: list[dict[int, float]] = [{} for _ in range(next_n)]
+
+        for u in range(cur_n):
+            cu = remap[comm[u]]
+            next_members[cu].extend(members[u])
+            next_self[cu] += self_loops[u]
+            for v, w in cur_adj[u].items():
+                if v > u:
+                    cv = remap[comm[v]]
+                    if cu == cv:
+                        next_self[cu] += 2.0 * w
+                    else:
+                        next_adj[cu][cv] = next_adj[cu].get(cv, 0.0) + w
+                        next_adj[cv][cu] = next_adj[cv].get(cu, 0.0) + w
+
+        cur_n = next_n
+        cur_adj = next_adj
+        self_loops = next_self
+        deg = [self_loops[i] + sum(cur_adj[i].values()) for i in range(cur_n)]
+        members = next_members
+
+    return members
+
+
+def _modularity(
+    adj: list[dict[int, float]], clusters: list[list[int]], two_m: float
+) -> float:
+    if two_m <= 0.0:
+        return 0.0
+    deg = [sum(nbrs.values()) for nbrs in adj]
+    total = 0.0
+    for cluster in clusters:
+        cset = set(cluster)
+        e_in = 0.0
+        k_sum = 0.0
+        for u in cluster:
+            k_sum += deg[u]
+            for v, w in adj[u].items():
+                if v in cset:
+                    e_in += w
+        total += (e_in / two_m) - (k_sum / two_m) ** 2
+    return total
+
+
+def _valid_clusters(
+    clusters: list[list[int]],
+    node_weights: list[float],
+    min_cluster_size: int,
+) -> list[list[int]]:
+    threshold = min_cluster_size - 1e-9
+    return [c for c in clusters if sum(node_weights[u] for u in c) >= threshold]
+
+
+def _sweep_gammas(
+    eval_gamma,
+    gammas: list[float],
+    min_clusters: int,
+    max_clusters: int,
+    increasing: bool,
+) -> list[list[int]] | None:
+    prev_g = 1.0
+    for g in gammas:
+        valid_g, _ = eval_gamma(g)
+        count = len(valid_g)
+        if min_clusters <= count <= max_clusters:
+            return valid_g
+        overshot = count > max_clusters if increasing else count < min_clusters
+        if overshot:
+            lo, hi = (prev_g, g) if increasing else (g, prev_g)
+            for _ in range(8):
+                mid = 0.5 * (lo + hi)
+                valid_m, _ = eval_gamma(mid)
+                m_count = len(valid_m)
+                if min_clusters <= m_count <= max_clusters:
+                    return valid_m
+                if m_count < min_clusters:
+                    lo = mid
+                else:
+                    hi = mid
+            return None
+        prev_g = g
+    return None
+
+
+def _select_clusters(
+    adj: list[dict[int, float]],
+    two_m: float,
+    node_weights: list[float],
+    min_clusters: int,
+    max_clusters: int,
+    min_cluster_size: int,
+) -> list[list[int]]:
+    n = len(adj)
+    if n == 0:
+        return []
+
+    cache: dict[float, tuple[list[list[int]], float]] = {}
+
+    def eval_gamma(gamma: float) -> tuple[list[list[int]], float]:
+        key = round(gamma, 6)
+        if key not in cache:
+            raw = _louvain(adj, n, gamma)
+            valid = _valid_clusters(raw, node_weights, min_cluster_size)
+            mod = _modularity(adj, raw, two_m)
+            cache[key] = (valid, mod)
+        return cache[key]
+
+    valid_1, _ = eval_gamma(1.0)
+    if min_clusters <= len(valid_1) <= max_clusters:
+        return valid_1
+
+    if len(valid_1) < min_clusters:
+        found = _sweep_gammas(
+            eval_gamma,
+            [1.2, 1.5, 1.8, 2.2, 2.8, 3.5, 4.5, 6.0, 8.0, 12.0],
+            min_clusters,
+            max_clusters,
+            increasing=True,
+        )
+    else:
+        found = _sweep_gammas(
+            eval_gamma,
+            [0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.1, 0.05, 0.01],
+            min_clusters,
+            max_clusters,
+            increasing=False,
+        )
+    if found is not None:
+        return found
+
+    candidates = list(cache.values())
+
+    def rank_key(item: tuple[list[list[int]], float]) -> tuple[int, int, float]:
+        valid, mod = item
+        count = len(valid)
+        if min_clusters <= count <= max_clusters:
+            return (0, 0, -mod)
+        if count > max_clusters:
+            return (1, count - max_clusters, -mod)
+        return (2, min_clusters - count, -mod)
+
+    best_valid, _ = min(candidates, key=rank_key)
+    if len(best_valid) > max_clusters:
+        best_valid = sorted(
+            best_valid,
+            key=lambda c: (-sum(node_weights[u] for u in c), min(c)),
+        )[:max_clusters]
+    return best_valid
+
+
+def _score_track_clusters(
+    tset: set[int],
+    exclude_sid: int | None,
+    station_sets: dict[int, set[int]],
+    idf: dict[int, float],
+    cluster_ids: list[set[int]],
+    cluster_tf: list[Counter[int]],
+    total_tf: Counter[int],
+) -> list[float]:
+    denom = sum(idf[tid] for tid in tset if tid in idf)
+    if denom <= 0.0:
+        return [0.0] * len(cluster_ids)
+
+    excl_set = station_sets.get(exclude_sid, set()) if exclude_sid is not None else set()
+    scores: list[float] = []
+    for k, cids in enumerate(cluster_ids):
+        num = 0.0
+        ctf = cluster_tf[k]
+        apply_excl = exclude_sid is not None and not (
+            len(cids) == 1 and exclude_sid in cids
+        )
+        for tid in tset:
+            tot = total_tf.get(tid, 0)
+            if tot <= 0:
+                continue
+            if apply_excl and tid in excl_set:
+                tot_eff = tot - 1
+                ck = ctf.get(tid, 0) - (1 if exclude_sid in cids else 0)
+            else:
+                tot_eff = tot
+                ck = ctf.get(tid, 0)
+            if tot_eff > 0 and ck > 0:
+                num += idf[tid] * (ck / tot_eff)
+        scores.append(num / denom)
+    return scores
+
+
+def _add_meta_votes(votes: Counter[str], meta, weight: float) -> None:
+    genre_tok = _normalize_token(meta.genre)
+    if genre_tok is not None:
+        votes[genre_tok] += 3.0 * weight
+    for tag in meta.tags:
+        tag_tok = _normalize_token(tag)
+        if tag_tok is not None:
+            votes[tag_tok] += weight
+
+
+def _name_cluster(
+    cluster_cids: set[int],
+    assigned_items: list[tuple[int | None, float]],
+    station_sets: dict[int, set[int]],
+    crawl: CrawlResult,
+    confidence: float,
+) -> str:
+    high_conf_threshold = max(confidence, 0.4)
+    sampled_items = [item for item in assigned_items if item[0] is not None]
+    high_items = [item for item in sampled_items if item[1] >= high_conf_threshold]
+    if not high_items:
+        high_items = sampled_items
+
+    votes: Counter[str] = Counter()
+    for sc_id, score in high_items:
+        meta = crawl.track_meta.get(sc_id)
+        if meta is not None:
+            _add_meta_votes(votes, meta, score)
+
+    if not votes:
+        for sid in cluster_cids:
+            for tid in station_sets.get(sid, ()):
+                meta = crawl.track_meta.get(tid)
+                if meta is not None:
+                    _add_meta_votes(votes, meta, 1.0)
+
+    if not votes:
+        return "genre"
+    return min(votes.items(), key=lambda item: (-item[1], item[0]))[0]
+
+
+def build_playlists(
+    records: list[TrackRecord],
+    crawl: CrawlResult,
+    min_clusters: int = 5,
+    max_clusters: int = 20,
+    confidence: float = 0.25,
+) -> PlaylistPlan:
+    if not records:
+        return PlaylistPlan(playlists={}, unsorted=[])
+
+    min_clusters = max(1, min_clusters)
+    max_clusters = max(min_clusters, max_clusters)
+    min_cluster_size = 2
+
+    station_sets = {
+        sid: (set(st_ids) | {sid})
+        for sid, st_ids in crawl.stations.items()
+        if st_ids
+    }
+    if not station_sets:
+        return PlaylistPlan(
+            playlists={},
+            unsorted=_dedupe_paths([rec.path for rec in records]),
+        )
+
+    n_stations = len(station_sets)
+    df: Counter[int] = Counter()
+    for tset in station_sets.values():
+        for tid in tset:
+            df[tid] += 1
+    idf = {
+        tid: math.log((n_stations + 1.0) / count)
+        for tid, count in df.items()
+    }
+
+    record_sc_id, artist_sampled_ids, consistent_norm = _build_record_mappings(
+        records, crawl, station_sets
+    )
+
+    sampled_ids = sorted(station_sets.keys())
+    sid_to_idx = {sid: idx for idx, sid in enumerate(sampled_ids)}
+    node_weights = [0.0] * len(sampled_ids)
+
+    record_profiles: list[tuple[TrackRecord, set[int] | None, int | None]] = []
+    for rec in records:
+        if not rec.sc_url:
+            record_profiles.append((rec, None, None))
+            continue
+        sc_id = record_sc_id.get(rec.path)
+        if sc_id is not None and sc_id in station_sets:
+            node_weights[sid_to_idx[sc_id]] += 1.0
+            record_profiles.append((rec, station_sets[sc_id], sc_id))
+            continue
+        norm_art = _norm_artist(rec.artist)
+        art_sids = artist_sampled_ids.get(norm_art)
+        if norm_art in consistent_norm and art_sids:
+            union_set: set[int] = set()
+            share = 1.0 / len(art_sids)
+            for sid in art_sids:
+                union_set |= station_sets[sid]
+                node_weights[sid_to_idx[sid]] += share
+            record_profiles.append((rec, union_set, None))
+            continue
+        record_profiles.append((rec, None, None))
+
+    adj, two_m = _build_idf_graph(sampled_ids, station_sets, idf)
+    selected = _select_clusters(
+        adj,
+        two_m,
+        node_weights,
+        min_clusters=min_clusters,
+        max_clusters=max_clusters,
+        min_cluster_size=min_cluster_size,
+    )
+
+    if not selected:
+        return PlaylistPlan(
+            playlists={},
+            unsorted=_dedupe_paths([rec.path for rec in records]),
+        )
+
+    cluster_ids = [{sampled_ids[idx] for idx in cluster} for cluster in selected]
+    cluster_tf: list[Counter[int]] = []
+    total_tf: Counter[int] = Counter()
+    for cids in cluster_ids:
+        ctf: Counter[int] = Counter()
+        for sid in cids:
+            for tid in station_sets[sid]:
+                ctf[tid] += 1
+                total_tf[tid] += 1
+        cluster_tf.append(ctf)
+
+    assigned_paths: list[list[Path]] = [[] for _ in cluster_ids]
+    assigned_meta_items: list[list[tuple[int | None, float]]] = [
+        [] for _ in cluster_ids
+    ]
+    record_clusters: list[tuple[TrackRecord, list[tuple[int, float]]]] = []
+
+    for rec, tset, exclude_sid in record_profiles:
+        if tset is None:
+            record_clusters.append((rec, []))
+            continue
+        scores = _score_track_clusters(
+            tset,
+            exclude_sid,
+            station_sets,
+            idf,
+            cluster_ids,
+            cluster_tf,
+            total_tf,
+        )
+        qualifying = [
+            (k, score)
+            for k, score in enumerate(scores)
+            if score > 0.0 and score >= confidence
+        ]
+        record_clusters.append((rec, qualifying))
+        for k, score in qualifying:
+            assigned_paths[k].append(rec.path)
+            assigned_meta_items[k].append((exclude_sid, score))
+
+    surviving = {
+        k
+        for k, paths in enumerate(assigned_paths)
+        if len(_dedupe_paths(paths)) >= min_cluster_size
+    }
+
+    unsorted: list[Path] = []
+    final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
+    for rec, qualifying in record_clusters:
+        kept = [k for k, _ in qualifying if k in surviving]
+        if not kept:
+            unsorted.append(rec.path)
+        else:
+            for k in kept:
+                final_paths[k].append(rec.path)
+
+    raw_names = {
+        k: _name_cluster(
+            cluster_ids[k],
+            assigned_meta_items[k],
+            station_sets,
+            crawl,
+            confidence,
+        )
+        for k in surviving
+    }
+
+    ordered_clusters = sorted(
+        surviving,
+        key=lambda k: (-len(_dedupe_paths(final_paths[k])), raw_names[k], min(cluster_ids[k])),
+    )
+
+    used_names: set[str] = {"unsorted"}
+    playlists: dict[str, list[Path]] = {}
+    for k in ordered_clusters:
+        base = raw_names[k]
+        name = base
+        suffix = 2
+        while name in used_names:
+            name = f"{base}-{suffix}"
+            suffix += 1
+        used_names.add(name)
+        playlists[name] = _dedupe_paths(final_paths[k])
+
+    return PlaylistPlan(
+        playlists=playlists,
+        unsorted=_dedupe_paths(unsorted),
+    )

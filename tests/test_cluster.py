@@ -1,0 +1,327 @@
+import unittest
+from pathlib import Path
+
+from sc_sort.cluster import PlaylistPlan, build_playlists, sanitize_genre_name
+from sc_sort.crawler import CrawlResult
+from sc_sort.indexer import TrackRecord
+from sc_sort.soundcloud import SCTrack
+
+
+class TestCluster(unittest.TestCase):
+    def test_sanitize_genre_name(self):
+        self.assertEqual(
+            sanitize_genre_name("Drum & Bass / Jungle"), "drum-and-bass-jungle"
+        )
+        self.assertEqual(sanitize_genre_name("   "), "genre")
+        self.assertEqual(sanitize_genre_name("!!!---"), "genre")
+        self.assertEqual(sanitize_genre_name("Lo-Fi Hip Hop"), "lo-fi-hip-hop")
+        self.assertEqual(sanitize_genre_name("Música Electrónica"), "musica-electronica")
+
+    def test_separates_clusters_and_rejects_isolated_outlier(self):
+        recs = [
+            TrackRecord(Path("/m/a1/1.mp3"), "a1", "1", "u1"),
+            TrackRecord(Path("/m/a2/2.mp3"), "a2", "2", "u2"),
+            TrackRecord(Path("/m/b1/3.mp3"), "b1", "3", "u3"),
+            TrackRecord(Path("/m/b2/4.mp3"), "b2", "4", "u4"),
+            TrackRecord(Path("/m/weird/5.mp3"), "weird", "5", "u5"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "a1", "1", "dnb", []),
+            2: SCTrack(2, "u2", "a2", "2", "dnb", []),
+            3: SCTrack(3, "u3", "b1", "3", "phonk", []),
+            4: SCTrack(4, "u4", "b2", "4", "phonk", []),
+            5: SCTrack(5, "u5", "weird", "5", "noise", []),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 100],
+            3: [3, 4, 200],
+            4: [3, 4, 200],
+            5: [5, 999],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 3: recs[2], 4: recs[3], 5: recs[4]},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=5, confidence=0.2)
+        self.assertIsInstance(plan, PlaylistPlan)
+        self.assertIn(Path("/m/weird/5.mp3"), plan.unsorted)
+        self.assertIn("dnb", plan.playlists)
+        self.assertIn("phonk", plan.playlists)
+        self.assertEqual(
+            set(plan.playlists["dnb"]),
+            {Path("/m/a1/1.mp3"), Path("/m/a2/2.mp3")},
+        )
+        self.assertEqual(
+            set(plan.playlists["phonk"]),
+            {Path("/m/b1/3.mp3"), Path("/m/b2/4.mp3")},
+        )
+
+    def test_idf_prevents_ultra_common_track_from_gluing_genres(self):
+        recs = [
+            TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}")
+            for i in range(1, 5)
+        ] + [
+            TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}")
+            for i in range(5, 9)
+        ]
+        meta = {
+            i: SCTrack(i, f"u{i}", f"a{i}", str(i), "techno", [])
+            for i in range(1, 5)
+        } | {
+            i: SCTrack(i, f"u{i}", f"b{i}", str(i), "ambient", [])
+            for i in range(5, 9)
+        }
+        stations = {
+            1: [101, 102, 103, 9999],
+            2: [101, 102, 103, 9999],
+            3: [101, 102, 103, 9999],
+            4: [101, 102, 103, 9999],
+            5: [201, 202, 203, 9999],
+            6: [201, 202, 203, 9999],
+            7: [201, 202, 203, 9999],
+            8: [201, 202, 203, 9999],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 9)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=5, confidence=0.25)
+        self.assertIn("techno", plan.playlists)
+        self.assertIn("ambient", plan.playlists)
+        self.assertEqual(len(plan.playlists["techno"]), 4)
+        self.assertEqual(len(plan.playlists["ambient"]), 4)
+        self.assertEqual(plan.unsorted, [])
+
+    def test_bridge_track_joins_both_and_weak_outlier_rejected(self):
+        recs = [
+            TrackRecord(Path("/m/d1/1.mp3"), "d1", "1", "u1"),
+            TrackRecord(Path("/m/d2/2.mp3"), "d2", "2", "u2"),
+            TrackRecord(Path("/m/d3/3.mp3"), "d3", "3", "u3"),
+            TrackRecord(Path("/m/p1/4.mp3"), "p1", "4", "u4"),
+            TrackRecord(Path("/m/p2/5.mp3"), "p2", "5", "u5"),
+            TrackRecord(Path("/m/p3/6.mp3"), "p3", "6", "u6"),
+            TrackRecord(Path("/m/br/7.mp3"), "br", "7", "u7"),
+            TrackRecord(Path("/m/out/8.mp3"), "out", "8", "u8"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "d1", "1", "dnb", []),
+            2: SCTrack(2, "u2", "d2", "2", "dnb", []),
+            3: SCTrack(3, "u3", "d3", "3", "dnb", []),
+            4: SCTrack(4, "u4", "p1", "4", "phonk", []),
+            5: SCTrack(5, "u5", "p2", "5", "phonk", []),
+            6: SCTrack(6, "u6", "p3", "6", "phonk", []),
+            7: SCTrack(7, "u7", "br", "7", "hybrid", []),
+            8: SCTrack(8, "u8", "out", "8", "random", []),
+        }
+        stations = {
+            1: [101, 102, 103, 104],
+            2: [101, 102, 103, 104],
+            3: [101, 102, 103, 104],
+            4: [201, 202, 203, 204],
+            5: [201, 202, 203, 204],
+            6: [201, 202, 203, 204],
+            7: [101, 102, 201, 202],
+            8: [101, 801, 802, 803, 804, 805, 806, 807, 808, 809],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 9)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/br/7.mp3"), plan.playlists["dnb"])
+        self.assertIn(Path("/m/br/7.mp3"), plan.playlists["phonk"])
+        self.assertNotIn(Path("/m/br/7.mp3"), plan.unsorted)
+        self.assertEqual(plan.unsorted, [Path("/m/out/8.mp3")])
+
+    def test_consistent_artist_propagation_and_missing_url(self):
+        recs = [
+            TrackRecord(Path("/m/artA/1.mp3"), "artA", "1", "https://soundcloud.com/a/1"),
+            TrackRecord(Path("/m/artA/2.mp3"), "artA", "2", "https://soundcloud.com/a/2"),
+            TrackRecord(Path("/m/artA/3.mp3"), "artA", "3", "https://soundcloud.com/a/3"),
+            TrackRecord(Path("/m/artA/4.mp3"), "artA", "4", None),
+            TrackRecord(Path("/m/artB/5.mp3"), "artB", "5", "https://soundcloud.com/b/5"),
+            TrackRecord(Path("/m/artB/6.mp3"), "artB", "6", "https://soundcloud.com/b/6"),
+            TrackRecord(Path("/m/artC/7.mp3"), "artC", "7", "https://soundcloud.com/c/7"),
+        ]
+        meta = {
+            1: SCTrack(1, "https://soundcloud.com/a/1", "artA", "1", "house", []),
+            2: SCTrack(2, "https://soundcloud.com/a/2", "artA", "2", "house", []),
+            5: SCTrack(5, "https://soundcloud.com/b/5", "artB", "5", "trance", []),
+            6: SCTrack(6, "https://soundcloud.com/b/6", "artB", "6", "trance", []),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 100],
+            5: [5, 6, 200],
+            6: [5, 6, 200],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 5: recs[4], 6: recs[5]},
+            stations,
+            meta,
+            {"artA"},
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertEqual(
+            set(plan.playlists["house"]),
+            {
+                Path("/m/artA/1.mp3"),
+                Path("/m/artA/2.mp3"),
+                Path("/m/artA/3.mp3"),
+            },
+        )
+        self.assertEqual(
+            set(plan.playlists["trance"]),
+            {Path("/m/artB/5.mp3"), Path("/m/artB/6.mp3")},
+        )
+        self.assertEqual(
+            set(plan.unsorted),
+            {Path("/m/artA/4.mp3"), Path("/m/artC/7.mp3")},
+        )
+
+    def test_genre_name_deduplication_and_tag_fallback(self):
+        recs = [
+            TrackRecord(Path(f"/m/c1/{i}.mp3"), f"c1_{i}", str(i), f"u{i}")
+            for i in range(1, 4)
+        ] + [
+            TrackRecord(Path(f"/m/c2/{i}.mp3"), f"c2_{i}", str(i), f"u{i}")
+            for i in range(4, 7)
+        ] + [
+            TrackRecord(Path(f"/m/c3/{i}.mp3"), f"c3_{i}", str(i), f"u{i}")
+            for i in range(7, 10)
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "c1_1", "1", "Techno", []),
+            2: SCTrack(2, "u2", "c1_2", "2", "techno", []),
+            3: SCTrack(3, "u3", "c1_3", "3", "Techno", []),
+            4: SCTrack(4, "u4", "c2_4", "4", "", ["TECHNO", "dark"]),
+            5: SCTrack(5, "u5", "c2_5", "5", "", ["techno"]),
+            6: SCTrack(6, "u6", "c2_6", "6", "", ["techno"]),
+            7: SCTrack(7, "u7", "c3_7", "7", "", []),
+            8: SCTrack(8, "u8", "c3_8", "8", "", []),
+            9: SCTrack(9, "u9", "c3_9", "9", "", []),
+            300: SCTrack(300, "u300", "ext", "300", "Breakbeat", []),
+        }
+        stations = {
+            1: [101, 102],
+            2: [101, 102],
+            3: [101, 102],
+            4: [201, 202],
+            5: [201, 202],
+            6: [201, 202],
+            7: [300, 301],
+            8: [300, 301],
+            9: [300, 301],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 10)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=5, confidence=0.25)
+        self.assertIn("techno", plan.playlists)
+        self.assertIn("techno-2", plan.playlists)
+        self.assertIn("breakbeat", plan.playlists)
+
+    def test_resolution_sweep_splits_and_caps_clusters(self):
+        recs = [
+            TrackRecord(Path(f"/m/g{i}/{i}.mp3"), f"g{i}", str(i), f"u{i}")
+            for i in range(1, 13)
+        ]
+        meta = {}
+        for i in range(1, 5):
+            meta[i] = SCTrack(i, f"u{i}", f"g{i}", str(i), "deep-house", [])
+        for i in range(5, 9):
+            meta[i] = SCTrack(i, f"u{i}", f"g{i}", str(i), "tech-house", [])
+        for i in range(9, 13):
+            meta[i] = SCTrack(i, f"u{i}", f"g{i}", str(i), "acid", [])
+
+        stations = {}
+        for i in range(1, 5):
+            stations[i] = [100 + j for j in range(1, 9)] + ([500] if i == 1 else [])
+        for i in range(5, 9):
+            stations[i] = [200 + j for j in range(1, 9)] + ([500] if i == 5 else [])
+        for i in range(9, 13):
+            stations[i] = [300 + j for j in range(1, 9)]
+
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 13)},
+            stations,
+            meta,
+            set(),
+        )
+        plan_split = build_playlists(
+            recs, crawl, min_clusters=3, max_clusters=5, confidence=0.25
+        )
+        self.assertGreaterEqual(len(plan_split.playlists), 3)
+        self.assertLessEqual(len(plan_split.playlists), 5)
+
+        plan_cap = build_playlists(
+            recs, crawl, min_clusters=1, max_clusters=2, confidence=0.25
+        )
+        self.assertLessEqual(len(plan_cap.playlists), 2)
+        self.assertGreaterEqual(len(plan_cap.playlists), 1)
+
+    def test_resolution_sweep_merges_and_splits_linked_subclusters(self):
+        recs = [
+            TrackRecord(Path(f"/m/s{i}/{i}.mp3"), f"s{i}", str(i), f"u{i}")
+            for i in range(1, 17)
+        ]
+        meta = {
+            i: SCTrack(
+                i,
+                f"u{i}",
+                f"s{i}",
+                str(i),
+                ["deep", "tech", "acid", "dub"][(i - 1) // 4],
+                [],
+            )
+            for i in range(1, 17)
+        }
+        stations = {}
+        for g in range(4):
+            base = (g + 1) * 100
+            pair_bridge = 900 + (g // 2)
+            for k in range(4):
+                tid = g * 4 + k + 1
+                stations[tid] = [base + j for j in range(1, 6)] + [pair_bridge]
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 17)},
+            stations,
+            meta,
+            set(),
+        )
+        plan_four = build_playlists(
+            recs, crawl, min_clusters=4, max_clusters=6, confidence=0.25
+        )
+        self.assertEqual(len(plan_four.playlists), 4)
+        plan_two = build_playlists(
+            recs, crawl, min_clusters=1, max_clusters=2, confidence=0.25
+        )
+        self.assertEqual(len(plan_two.playlists), 2)
+
+    def test_empty_records_and_all_unlinked_records(self):
+        empty_crawl = CrawlResult({}, {}, {}, set())
+        self.assertEqual(
+            build_playlists([], empty_crawl),
+            PlaylistPlan(playlists={}, unsorted=[]),
+        )
+        recs = [
+            TrackRecord(Path("/m/a/1.mp3"), "a", "1", None),
+            TrackRecord(Path("/m/b/2.mp3"), "b", "2", "https://soundcloud.com/b/2"),
+        ]
+        plan = build_playlists(recs, empty_crawl)
+        self.assertEqual(plan.playlists, {})
+        self.assertEqual(plan.unsorted, [Path("/m/a/1.mp3"), Path("/m/b/2.mp3")])
+
+
+if __name__ == "__main__":
+    unittest.main()
