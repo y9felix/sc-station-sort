@@ -396,6 +396,43 @@ class TestCluster(unittest.TestCase):
             {Path("/m/n/0.mp3"), Path("/m/n/1.mp3")},
         )
 
+    def test_post_cluster_artist_propagation_respects_purity(self):
+        recs = [
+            TrackRecord(Path("/m/pure/1.mp3"), "pure", "1", "u1"),
+            TrackRecord(Path("/m/pure/2.mp3"), "pure", "2", "u2"),
+            TrackRecord(Path("/m/pure/3.mp3"), "pure", "3", "u3"),
+            TrackRecord(Path("/m/split/4.mp3"), "split", "4", "u4"),
+            TrackRecord(Path("/m/split/5.mp3"), "split", "5", "u5"),
+            TrackRecord(Path("/m/split/6.mp3"), "split", "6", "u6"),
+            TrackRecord(Path("/m/other/7.mp3"), "other", "7", "u7"),
+            TrackRecord(Path("/m/other/8.mp3"), "other", "8", "u8"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "pure", "1", "dnb", []),
+            2: SCTrack(2, "u2", "pure", "2", "dnb", []),
+            4: SCTrack(4, "u4", "split", "4", "dnb", []),
+            5: SCTrack(5, "u5", "split", "5", "phonk", []),
+            7: SCTrack(7, "u7", "other", "7", "phonk", []),
+            8: SCTrack(8, "u8", "other", "8", "phonk", []),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 101],
+            4: [1, 2, 4],
+            5: [5, 7, 8],
+            7: [7, 8, 200],
+            8: [7, 8, 201],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 4: recs[3], 5: recs[4], 7: recs[6], 8: recs[7]},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/pure/3.mp3"), plan.playlists["dnb"])
+        self.assertIn(Path("/m/split/6.mp3"), plan.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()

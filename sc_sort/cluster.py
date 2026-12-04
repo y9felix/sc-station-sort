@@ -561,10 +561,42 @@ def build_playlists(
         if len(_dedupe_paths(paths)) >= min_cluster_size
     }
 
+    artist_sampled_counts: dict[str, int] = Counter()
+    artist_cluster_counts: dict[str, Counter[int]] = {}
+    for (rec, tset, exclude_sid), (_, qualifying) in zip(
+        record_profiles, record_clusters
+    ):
+        if exclude_sid is None or not rec.sc_url:
+            continue
+        norm_art = _norm_artist(rec.artist)
+        if norm_art in consistent_norm:
+            continue
+        artist_sampled_counts[norm_art] += 1
+        kept_sampled = [k for k, _ in qualifying if k in surviving]
+        if kept_sampled:
+            cc = artist_cluster_counts.setdefault(norm_art, Counter())
+            for k in kept_sampled:
+                cc[k] += 1
+
+    inferred_artist_cluster: dict[str, int] = {}
+    for norm_art, total_sampled in artist_sampled_counts.items():
+        if total_sampled < 2:
+            continue
+        cc = artist_cluster_counts.get(norm_art)
+        if not cc:
+            continue
+        best_k, best_count = max(cc.items(), key=lambda item: (item[1], -item[0]))
+        if best_count >= 2 and best_count / total_sampled >= 0.75:
+            inferred_artist_cluster[norm_art] = best_k
+
     unsorted: list[Path] = []
     final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
-    for rec, qualifying in record_clusters:
+    for (rec, tset, _), (_, qualifying) in zip(record_profiles, record_clusters):
         kept = [k for k, _ in qualifying if k in surviving]
+        if not kept and tset is None and rec.sc_url:
+            inferred_k = inferred_artist_cluster.get(_norm_artist(rec.artist))
+            if inferred_k is not None:
+                kept = [inferred_k]
         if not kept:
             unsorted.append(rec.path)
         else:
