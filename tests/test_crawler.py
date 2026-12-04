@@ -1,0 +1,291 @@
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from sc_sort.crawler import crawl_library
+from sc_sort.indexer import TrackRecord
+from sc_sort.soundcloud import SCTrack
+
+
+class TestCrawler(unittest.TestCase):
+    def test_consistent_artist_stops_after_initial_sample(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(6)
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artA", u[-2:], "dnb", []
+        )
+        client.fetch_station.return_value = [
+            SCTrack(10, "https://soundcloud.com/x/10", "x", "10", "dnb", []),
+            SCTrack(11, "https://soundcloud.com/x/11", "x", "11", "dnb", []),
+            SCTrack(12, "https://soundcloud.com/x/12", "x", "12", "dnb", []),
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=6,
+            consistency_threshold=0.5,
+        )
+        self.assertIn("artA", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 2)
+        self.assertEqual(client.resolve_track.call_count, 2)
+
+    def test_divergent_artist_samples_more_tracks(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artB/t{i}.mp3"),
+                "artB",
+                f"t{i}",
+                f"https://soundcloud.com/b/t{i}",
+            )
+            for i in range(5)
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artB", u[-2:], "", []
+        )
+        client.fetch_station.side_effect = lambda sid: [
+            SCTrack(100 + sid * 10, f"https://soundcloud.com/y/{sid}", "y", "y", "", [])
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=5,
+            consistency_threshold=0.5,
+        )
+        self.assertNotIn("artB", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 5)
+
+    def test_divergent_artist_caps_expansion_at_max_per_artist(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artB/t{i}.mp3"),
+                "artB",
+                f"t{i}",
+                f"https://soundcloud.com/b/t{i}",
+            )
+            for i in range(10)
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artB", u[-2:], "", []
+        )
+        client.fetch_station.side_effect = lambda sid: [
+            SCTrack(
+                100 + sid * 10,
+                f"https://soundcloud.com/y/{sid}",
+                f"other{sid}",
+                "y",
+                "",
+                [],
+            )
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=5,
+            consistency_threshold=0.6,
+        )
+        self.assertNotIn("artB", res.consistent_artists)
+        self.assertEqual(client.resolve_track.call_count, 5)
+        self.assertEqual(client.fetch_station.call_count, 5)
+        self.assertEqual(len(res.local_by_id), 5)
+        self.assertEqual(len(res.stations), 5)
+
+    def test_consistent_via_shared_local_artists(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(6)
+        ] + [
+            TrackRecord(Path("/m/artB/b0.mp3"), "artB", "b0", None),
+            TrackRecord(Path("/m/artC/c0.mp3"), "artC", "c0", None),
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artA", u[-2:], "", []
+        )
+
+        def fetch_station(sid):
+            base = 100 + sid * 10
+            return [
+                SCTrack(base + 1, f"https://soundcloud.com/b/{base + 1}", "ArtB", "x", "", []),
+                SCTrack(base + 2, f"https://soundcloud.com/c/{base + 2}", "artc", "y", "", []),
+            ]
+
+        client.fetch_station.side_effect = fetch_station
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=6,
+            consistency_threshold=0.6,
+        )
+        self.assertIn("artA", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 2)
+
+    def test_own_artist_in_station_does_not_inflate_consistency(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(5)
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artA", u[-2:], "", []
+        )
+        client.fetch_station.side_effect = lambda sid: [
+            SCTrack(
+                100 + sid * 10,
+                f"https://soundcloud.com/a/other{sid}",
+                "artA",
+                f"other{sid}",
+                "",
+                [],
+            )
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=5,
+            consistency_threshold=0.6,
+        )
+        self.assertNotIn("artA", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 5)
+
+    def test_skips_none_sc_url_and_populates_result_maps(self):
+        records = [
+            TrackRecord(Path("/m/artA/no_url.mp3"), "artA", "no_url", None),
+            TrackRecord(
+                Path("/m/artA/t1.mp3"),
+                "artA",
+                "t1",
+                "https://soundcloud.com/a/t1",
+            ),
+            TrackRecord(
+                Path("/m/artA/t2.mp3"),
+                "artA",
+                "t2",
+                "https://soundcloud.com/a/t2",
+            ),
+        ]
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artA", u[-2:], "techno", ["dark"]
+        )
+        station_track = SCTrack(
+            99, "https://soundcloud.com/z/99", "z", "99", "techno", []
+        )
+        client.fetch_station.return_value = [station_track]
+        res = crawl_library(records, client, initial_per_artist=2, max_per_artist=4)
+        self.assertIn("artA", res.consistent_artists)
+        self.assertEqual(set(res.local_by_id.keys()), {1, 2})
+        self.assertEqual(res.local_by_id[1], records[1])
+        self.assertEqual(res.local_by_id[2], records[2])
+        self.assertEqual(res.stations, {1: [99], 2: [99]})
+        self.assertIn(1, res.track_meta)
+        self.assertIn(2, res.track_meta)
+        self.assertEqual(res.track_meta[99], station_track)
+        for call in client.resolve_track.call_args_list:
+            self.assertIsNotNone(call.args[0])
+
+    def test_single_track_artist_not_marked_consistent(self):
+        records = [
+            TrackRecord(
+                Path("/m/solo/t0.mp3"),
+                "solo",
+                "t0",
+                "https://soundcloud.com/solo/t0",
+            )
+        ]
+        client = MagicMock()
+        client.resolve_track.return_value = SCTrack(
+            1, "https://soundcloud.com/solo/t0", "solo", "t0", "", []
+        )
+        client.fetch_station.return_value = [
+            SCTrack(10, "https://soundcloud.com/x/10", "x", "10", "", [])
+        ]
+        res = crawl_library(records, client)
+        self.assertNotIn("solo", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 1)
+
+    def test_handles_unresolved_track_gracefully(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(4)
+        ]
+        client = MagicMock()
+
+        def resolve_track(url):
+            if url.endswith("t0"):
+                return None
+            return SCTrack(int(url[-1]), url, "artA", url[-2:], "", [])
+
+        client.resolve_track.side_effect = resolve_track
+        client.fetch_station.return_value = [
+            SCTrack(50, "https://soundcloud.com/x/50", "x", "50", "", []),
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=4,
+            consistency_threshold=0.6,
+        )
+        self.assertIn("artA", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 2)
+        self.assertNotIn(0, res.local_by_id)
+
+    def test_reuses_station_for_duplicate_sc_id(self):
+        records = [
+            TrackRecord(
+                Path("/m/artA/t0.mp3"),
+                "artA",
+                "t0",
+                "https://soundcloud.com/a/same",
+            ),
+            TrackRecord(
+                Path("/m/artA/t1.mp3"),
+                "artA",
+                "t1",
+                "https://soundcloud.com/a/same",
+            ),
+        ]
+        client = MagicMock()
+        client.resolve_track.return_value = SCTrack(
+            77, "https://soundcloud.com/a/same", "artA", "same", "", []
+        )
+        client.fetch_station.return_value = [
+            SCTrack(88, "https://soundcloud.com/x/88", "x", "88", "", [])
+        ]
+        res = crawl_library(records, client, initial_per_artist=2, max_per_artist=2)
+        self.assertEqual(client.fetch_station.call_count, 1)
+        self.assertEqual(res.stations, {77: [88]})
+
+
+if __name__ == "__main__":
+    unittest.main()
