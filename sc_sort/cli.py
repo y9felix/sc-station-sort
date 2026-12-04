@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from sc_sort.cluster import build_playlists
-from sc_sort.crawler import crawl_library
+from sc_sort.crawler import crawl_library, crawl_unsorted
 from sc_sort.indexer import index_library
 from sc_sort.playlist import write_playlists
 from sc_sort.soundcloud import SoundCloudClient
@@ -67,6 +67,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Minimum fraction of an artist's sampled tracks in one cluster to propagate unsampled tracks (default: 0.75)",
     )
     parser.add_argument(
+        "--crawl-unsorted",
+        action="store_true",
+        help="Crawl stations for remaining unsorted tracks with reverse-hit pruning",
+    )
+    parser.add_argument(
         "--m3u8gen",
         type=Path,
         default=Path("~/.local/bin/m3u8gen"),
@@ -102,6 +107,16 @@ def main(argv: list[str] | None = None) -> int:
         confidence=args.confidence,
         artist_purity=args.artist_purity,
     )
+    if args.crawl_unsorted and not args.offline and plan.unsorted:
+        crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
+        plan = build_playlists(
+            records,
+            crawl,
+            min_clusters=args.min_clusters,
+            max_clusters=args.max_clusters,
+            confidence=args.confidence,
+            artist_purity=args.artist_purity,
+        )
     try:
         counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)
     except (OSError, RuntimeError, ValueError) as exc:

@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from sc_sort.crawler import crawl_library
+from sc_sort.crawler import CrawlResult, crawl_library, crawl_unsorted
 from sc_sort.indexer import TrackRecord
 from sc_sort.soundcloud import SCTrack
 
@@ -285,6 +285,34 @@ class TestCrawler(unittest.TestCase):
         res = crawl_library(records, client, initial_per_artist=2, max_per_artist=2)
         self.assertEqual(client.fetch_station.call_count, 1)
         self.assertEqual(res.stations, {77: [88]})
+
+    def test_crawl_unsorted_prunes_tracks_with_2plus_reverse_hits(self):
+        r1 = TrackRecord(Path("/m/a/1.mp3"), "a", "1", "https://soundcloud.com/a/1")
+        r2 = TrackRecord(Path("/m/b/2.mp3"), "b", "2", "https://soundcloud.com/b/2")
+        r3 = TrackRecord(Path("/m/c/3.mp3"), "c", "3", "https://soundcloud.com/c/3")
+        crawl = CrawlResult(
+            local_by_id={},
+            stations={
+                99: [99, 2],
+            },
+            track_meta={
+                2: SCTrack(2, "https://soundcloud.com/b/2", "b", "2", "dnb", []),
+            },
+            consistent_artists=set(),
+        )
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            1 if u.endswith("/1") else 3, u, "x", "t", "dnb", []
+        )
+        client.fetch_station.side_effect = lambda sid: (
+            [SCTrack(2, "https://soundcloud.com/b/2", "b", "2", "dnb", [])]
+            if sid == 1
+            else [SCTrack(50, "https://soundcloud.com/z/50", "z", "50", "dnb", [])]
+        )
+        crawl_unsorted([r1, r2, r3], [r1.path, r2.path, r3.path], crawl, client)
+        self.assertIn(1, crawl.stations)
+        self.assertIn(3, crawl.stations)
+        self.assertNotIn(2, crawl.stations)
 
 
 if __name__ == "__main__":
