@@ -450,12 +450,16 @@ class SoundCloudClient:
         return _dedupe_ints(ids)
 
     def _fetch_station_from_network(self, sc_id: int) -> list[int]:
+        station_url = urllib.parse.quote(
+            f"https://soundcloud.com/discover/sets/track-stations:{sc_id}",
+            safe=":/",
+        )
         try:
             payload = self._request_json(
                 lambda cid: (
-                    f"{_API_V2_BASE}/playlists/"
-                    f"soundcloud:system-playlists:track-stations:{sc_id}"
-                    f"?client_id={urllib.parse.quote(cid, safe='')}"
+                    f"{_API_V2_BASE}/resolve"
+                    f"?url={station_url}"
+                    f"&client_id={urllib.parse.quote(cid, safe='')}"
                 )
             )
         except Exception as exc:
