@@ -67,13 +67,20 @@ def write_playlists(
         return counts
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    for existing in out_dir.glob("*.m3u8"):
-        if existing.is_file() or existing.is_symlink():
-            existing.unlink()
-
+    rendered: list[tuple[str, str, int]] = []
     for name, paths in entries:
         content = _run_m3u8gen(m3u8gen_bin, paths)
+        rendered.append((name, content, len(paths)))
+
+    new_names = {f"{name}.m3u8" for name, _, _ in rendered}
+    for name, content, count in rendered:
         _atomic_write(out_dir / f"{name}.m3u8", content)
-        counts[name] = len(paths)
+        counts[name] = count
+
+    for existing in out_dir.glob("*.m3u8"):
+        if existing.name not in new_names and (
+            existing.is_file() or existing.is_symlink()
+        ):
+            existing.unlink()
 
     return counts

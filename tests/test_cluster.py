@@ -1,7 +1,14 @@
+from collections import Counter
+import math
 import unittest
 from pathlib import Path
 
-from sc_sort.cluster import PlaylistPlan, build_playlists, sanitize_genre_name
+from sc_sort.cluster import (
+    PlaylistPlan,
+    _score_track_clusters,
+    build_playlists,
+    sanitize_genre_name,
+)
 from sc_sort.crawler import CrawlResult
 from sc_sort.indexer import TrackRecord
 from sc_sort.soundcloud import SCTrack
@@ -321,6 +328,73 @@ class TestCluster(unittest.TestCase):
         plan = build_playlists(recs, empty_crawl)
         self.assertEqual(plan.playlists, {})
         self.assertEqual(plan.unsorted, [Path("/m/a/1.mp3"), Path("/m/b/2.mp3")])
+
+    def test_unclustered_track_leave_one_out_does_not_inflate_score(self):
+        station_sets = {
+            1: {1, 2, 100},
+            2: {1, 2, 100},
+            99: {99, 100},
+        }
+        idf = {1: 1.0, 2: 1.0, 99: 1.0, 100: 1.0}
+        cluster_ids = [{1, 2}]
+        cluster_tf = [Counter({1: 2, 2: 2, 100: 2})]
+        total_tf = Counter({1: 2, 2: 2, 100: 2})
+        clustered_sids = {1, 2}
+
+        scores = _score_track_clusters(
+            station_sets[99],
+            99,
+            station_sets,
+            idf,
+            cluster_ids,
+            cluster_tf,
+            total_tf,
+            clustered_sids,
+        )
+        self.assertAlmostEqual(scores[0], 0.5)
+
+    def test_select_clusters_scales_min_cluster_size_for_large_library(self):
+        recs: list[TrackRecord] = []
+        url_to_record: dict[int, TrackRecord] = {}
+        for i in range(299):
+            sid = 1 if i < 150 else 2
+            rec = TrackRecord(Path(f"/m/a/{i}.mp3"), f"a{i}", str(i), f"u{sid}")
+            recs.append(rec)
+            url_to_record.setdefault(sid, rec)
+        for i in range(299):
+            sid = 3 if i < 150 else 4
+            rec = TrackRecord(Path(f"/m/b/{i}.mp3"), f"b{i}", str(i), f"u{sid}")
+            recs.append(rec)
+            url_to_record.setdefault(sid, rec)
+        for i in range(2):
+            sid = 5 + i
+            rec = TrackRecord(Path(f"/m/n/{i}.mp3"), f"n{i}", str(i), f"u{sid}")
+            recs.append(rec)
+            url_to_record[sid] = rec
+
+        meta = {
+            1: SCTrack(1, "u1", "a1", "1", "dnb", []),
+            2: SCTrack(2, "u2", "a2", "2", "dnb", []),
+            3: SCTrack(3, "u3", "b1", "3", "techno", []),
+            4: SCTrack(4, "u4", "b2", "4", "techno", []),
+            5: SCTrack(5, "u5", "n1", "5", "noise", []),
+            6: SCTrack(6, "u6", "n2", "6", "noise", []),
+        }
+        stations = {
+            1: [1, 2, 100, 101],
+            2: [1, 2, 100, 101],
+            3: [3, 4, 200, 201],
+            4: [3, 4, 200, 201],
+            5: [5, 6, 300],
+            6: [5, 6, 300],
+        }
+        crawl = CrawlResult(url_to_record, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=5, confidence=0.25)
+        self.assertEqual(set(plan.playlists.keys()), {"dnb", "techno"})
+        self.assertEqual(
+            set(plan.unsorted),
+            {Path("/m/n/0.mp3"), Path("/m/n/1.mp3")},
+        )
 
 
 if __name__ == "__main__":

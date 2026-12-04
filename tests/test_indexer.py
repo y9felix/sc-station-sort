@@ -160,6 +160,35 @@ class TestIndexer(unittest.TestCase):
                 self.assertEqual(mock_ext.call_count, 1)
                 self.assertEqual(third[0].sc_url, "https://soundcloud.com/artist/updated")
 
+    def test_normalize_and_find_sc_url_handles_brackets_and_delimiters(self):
+        self.assertIsNone(normalize_sc_url("[https://equilateral-records.bandcamp.com]"))
+        self.assertIsNone(normalize_sc_url("https://equilateral-records.bandcamp.com]"))
+        comm_payload = (
+            b"\x00eng\x00"
+            + b"[https://equilateral-records.bandcamp.com] (https://soundcloud.com/a/b)"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "delim.mp3"
+            p.write_bytes(_make_id3v2([("COMM", comm_payload)], version=4))
+            self.assertEqual(extract_sc_url(p), "https://soundcloud.com/a/b")
+
+    def test_txxx_ignores_unrelated_descriptions_and_accepts_comment(self):
+        desc_payload = b"\x00description\x00https://soundcloud.com/wrong/desc"
+        syn_payload = b"\x00synopsis\x00https://soundcloud.com/wrong/syn"
+        comm_payload = b"\x00comment\x00https://soundcloud.com/right/comm"
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "unrelated.mp3"
+            p1.write_bytes(
+                _make_id3v2([("TXXX", desc_payload), ("TXXX", syn_payload)], version=3)
+            )
+            self.assertIsNone(extract_sc_url(p1))
+
+            p2 = Path(tmp) / "comment.mp3"
+            p2.write_bytes(
+                _make_id3v2([("TXXX", desc_payload), ("TXXX", comm_payload)], version=3)
+            )
+            self.assertEqual(extract_sc_url(p2), "https://soundcloud.com/right/comm")
+
 
 if __name__ == "__main__":
     unittest.main()

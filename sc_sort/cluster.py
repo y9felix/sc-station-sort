@@ -359,6 +359,7 @@ def _score_track_clusters(
     cluster_ids: list[set[int]],
     cluster_tf: list[Counter[int]],
     total_tf: Counter[int],
+    clustered_sids: set[int],
 ) -> list[float]:
     denom = sum(idf[tid] for tid in tset if tid in idf)
     if denom <= 0.0:
@@ -369,8 +370,10 @@ def _score_track_clusters(
     for k, cids in enumerate(cluster_ids):
         num = 0.0
         ctf = cluster_tf[k]
-        apply_excl = exclude_sid is not None and not (
-            len(cids) == 1 and exclude_sid in cids
+        apply_excl = (
+            exclude_sid is not None
+            and exclude_sid in clustered_sids
+            and not (len(cids) == 1 and exclude_sid in cids)
         )
         for tid in tset:
             tot = total_tf.get(tid, 0)
@@ -441,7 +444,7 @@ def build_playlists(
 
     min_clusters = max(1, min_clusters)
     max_clusters = max(min_clusters, max_clusters)
-    min_cluster_size = 2
+    min_cluster_size = max(2, len(records) // 200)
 
     station_sets = {
         sid: (set(st_ids) | {sid})
@@ -511,6 +514,7 @@ def build_playlists(
         )
 
     cluster_ids = [{sampled_ids[idx] for idx in cluster} for cluster in selected]
+    clustered_sids = {sid for cids in cluster_ids for sid in cids}
     cluster_tf: list[Counter[int]] = []
     total_tf: Counter[int] = Counter()
     for cids in cluster_ids:
@@ -539,6 +543,7 @@ def build_playlists(
             cluster_ids,
             cluster_tf,
             total_tf,
+            clustered_sids,
         )
         qualifying = [
             (k, score)

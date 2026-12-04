@@ -24,7 +24,10 @@ def normalize_sc_url(url: str) -> str | None:
     raw = url.strip()
     if not raw:
         return None
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         return None
@@ -41,7 +44,8 @@ def normalize_sc_url(url: str) -> str | None:
 
 def _find_sc_url_in_text(text: str) -> str | None:
     for match in _SC_URL_RE.finditer(text):
-        normalized = normalize_sc_url(match.group(0))
+        candidate = match.group(0).rstrip(".,;:!?)]}")
+        normalized = normalize_sc_url(candidate)
         if normalized is not None:
             return normalized
     return None
@@ -149,11 +153,12 @@ def _parse_id3v2_sc_url(mp3_path: Path) -> tuple[bool, str | None]:
                     if len(payload) < 2:
                         continue
                     desc, val = _split_encoded_strings(payload[0], payload[1:])
+                    desc_low = desc.strip().lower()
                     url = _find_sc_url_in_text(val)
                     if url is not None:
-                        if desc.strip().lower() == "purl":
+                        if desc_low == "purl":
                             return (True, url)
-                        if comment_candidate is None:
+                        if desc_low == "comment" and comment_candidate is None:
                             comment_candidate = url
                 elif frame_id in (b"COMM", b"COM"):
                     payload = f.read(frame_size)

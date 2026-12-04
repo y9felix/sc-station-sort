@@ -282,6 +282,84 @@ class TestSoundCloudClient(unittest.TestCase):
             cmd = mock_run.call_args.args[0]
             self.assertIn("https://soundcloud.com/stations/track/artist/seed", cmd)
 
+    def test_transient_network_errors_retry_with_backoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            client = SoundCloudClient(db, offline=False, min_delay=0.0)
+            client._client_id = "cid"
+
+            attempts = {"count": 0}
+
+            def fake_get_json(url: str):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise urllib.error.URLError("temp dns failure")
+                if attempts["count"] == 2:
+                    raise TimeoutError("read timed out")
+                if attempts["count"] == 3:
+                    raise OSError("connection reset")
+                return {
+                    "id": 777,
+                    "permalink_url": "https://soundcloud.com/u/retry",
+                    "user": {"username": "u"},
+                    "title": "retry",
+                    "genre": "dnb",
+                    "tag_list": "",
+                }
+
+            client._http_get_json = fake_get_json
+            with patch("sc_sort.soundcloud.time.sleep") as mock_sleep:
+                track = client.resolve_track("https://soundcloud.com/u/retry")
+
+            self.assertIsNotNone(track)
+            self.assertEqual(track.sc_id, 777)
+            self.assertEqual(attempts["count"], 4)
+            self.assertEqual(
+                [call.args[0] for call in mock_sleep.call_args_list],
+                [1.0, 2.0, 4.0],
+            )
+
+            client._http_get_json = MagicMock(side_effect=TimeoutError("still down"))
+            with patch("sc_sort.soundcloud.time.sleep") as mock_sleep:
+                with self.assertRaises(TimeoutError):
+                    client.resolve_track("https://soundcloud.com/u/always-down")
+            self.assertEqual(mock_sleep.call_count, 4)
+
+    def test_fetch_station_ytdlp_fallback_restricted_to_400_404_410(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            for code in (400, 410):
+                client = SoundCloudClient(db, offline=False, min_delay=0.0)
+                client._client_id = "cid"
+
+                def fake_err(url: str, status: int = code):
+                    raise urllib.error.HTTPError(url, status, "err", {}, None)
+
+                client._http_get_json = fake_err
+                with patch("sc_sort.soundcloud.subprocess.run") as mock_run:
+                    mock_run.return_value.returncode = 0
+                    mock_run.return_value.stdout = json.dumps({"entries": []})
+                    self.assertEqual(client.fetch_station(1000 + code), [])
+                mock_run.assert_called_once()
+
+            for code in (429, 401, 403):
+                client = SoundCloudClient(db, offline=False, min_delay=0.0)
+                client._client_id = "cid"
+                client._discover_client_id = MagicMock(return_value="cid2")
+
+                def fake_auth_or_rate(url: str, status: int = code):
+                    raise urllib.error.HTTPError(url, status, "err", {}, None)
+
+                client._http_get_json = fake_auth_or_rate
+                with patch("sc_sort.soundcloud.time.sleep"), patch(
+                    "sc_sort.soundcloud.subprocess.run"
+                ) as mock_run:
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        client.fetch_station(2000 + code)
+                self.assertEqual(ctx.exception.code, code)
+                ctx.exception.close()
+                mock_run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,6 +108,39 @@ class TestPlaylistWriter(unittest.TestCase):
 
             self.assertEqual(list(out_dir.iterdir()), [])
 
+    def test_m3u8gen_error_preserves_existing_playlists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "playlists"
+            out_dir.mkdir()
+            existing = out_dir / "keep.m3u8"
+            existing.write_text("#EXTM3U\nkeep\n", encoding="utf-8")
+            plan = PlaylistPlan(
+                playlists={
+                    "first": [Path("/m/a/1.mp3")],
+                    "second": [Path("/m/b/2.mp3")],
+                },
+                unsorted=[],
+            )
+            calls = {"count": 0}
+
+            def fake_run(*args, **kwargs):
+                calls["count"] += 1
+                res = subprocess.CompletedProcess(args[0], 0, "#EXTM3U\nok\n", "")
+                if calls["count"] == 2:
+                    res.returncode = 1
+                    res.stdout = ""
+                    res.stderr = "boom"
+                return res
+
+            with patch("sc_sort.playlist.subprocess.run", side_effect=fake_run):
+                with self.assertRaises(RuntimeError):
+                    write_playlists(
+                        plan, out_dir, Path("/usr/bin/true"), dry_run=False
+                    )
+
+            self.assertEqual(existing.read_text(encoding="utf-8"), "#EXTM3U\nkeep\n")
+            self.assertEqual([p.name for p in out_dir.iterdir()], ["keep.m3u8"])
+
     def test_rejects_unsafe_playlist_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "playlists"

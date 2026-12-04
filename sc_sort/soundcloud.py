@@ -288,6 +288,13 @@ class SoundCloudClient:
                         time.sleep(delay)
                         continue
                 raise
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if backoff_attempt < _MAX_RETRIES:
+                    delay = _BASE_BACKOFF * (2**backoff_attempt)
+                    backoff_attempt += 1
+                    time.sleep(delay)
+                    continue
+                raise
 
     def resolve_track(self, url: str) -> SCTrack | None:
         if not isinstance(url, str):
@@ -452,8 +459,9 @@ class SoundCloudClient:
                 )
             )
         except Exception as exc:
-            if _is_not_found(exc) or isinstance(
-                exc, (urllib.error.HTTPError, urllib.error.URLError, TimeoutError)
+            if _is_not_found(exc) or (
+                isinstance(exc, urllib.error.HTTPError)
+                and exc.code in (400, 404, 410)
             ):
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
