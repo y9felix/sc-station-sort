@@ -119,6 +119,41 @@ def _sample_tracks(
                 sampled_ids.append(sc_track.sc_id)
 
 
+def _has_conflicting_tags(
+    sampled_ids: list[int],
+    track_meta: dict[int, SCTrack],
+    local_artists: set[str],
+) -> bool:
+    from sc_sort.cluster import _extract_specific_tags, _normalize_token
+
+    excluded = {
+        tok
+        for a in local_artists
+        if (tok := _normalize_token(a)) is not None
+    }
+    for sid in sampled_ids:
+        meta = track_meta.get(sid)
+        if meta is not None:
+            tok = _normalize_token(meta.artist)
+            if tok is not None:
+                excluded.add(tok)
+
+    non_empty_tags: list[set[str]] = []
+    for sid in sampled_ids:
+        meta = track_meta.get(sid)
+        if meta is None:
+            continue
+        tags = _extract_specific_tags(meta, excluded)
+        if tags:
+            non_empty_tags.append(tags)
+
+    for i in range(len(non_empty_tags)):
+        for j in range(i + 1, len(non_empty_tags)):
+            if non_empty_tags[i].isdisjoint(non_empty_tags[j]):
+                return True
+    return False
+
+
 def crawl_library(
     records: list[TrackRecord],
     client: SoundCloudClient,
@@ -167,7 +202,9 @@ def crawl_library(
                 track_meta,
                 other_local_artists,
             )
-            if overlap >= consistency_threshold:
+            if overlap >= consistency_threshold and not _has_conflicting_tags(
+                sampled_ids, track_meta, local_artists
+            ):
                 consistent_artists.add(artist)
                 continue
 

@@ -356,6 +356,35 @@ class TestCrawler(unittest.TestCase):
             res = crawl_library(records, offline_client, initial_per_artist=1, max_per_artist=2)
             self.assertEqual(set(res.stations.keys()), {100, 101, 102, 103})
 
+    def test_crawl_library_does_not_early_stop_on_conflicting_tags(self):
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(4)
+        ]
+        genres = {"t0": "ambient", "t3": "breakcore", "t1": "ambient", "t2": "breakcore"}
+        client = MagicMock()
+        client.resolve_track.side_effect = lambda u: SCTrack(
+            int(u[-1]), u, "artA", u[-2:], genres[u[-2:]], []
+        )
+        client.fetch_station.return_value = [
+            SCTrack(10, "https://soundcloud.com/x/10", "x", "10", "", []),
+            SCTrack(11, "https://soundcloud.com/x/11", "x", "11", "", []),
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=4,
+            consistency_threshold=0.6,
+        )
+        self.assertNotIn("artA", res.consistent_artists)
+        self.assertEqual(client.fetch_station.call_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

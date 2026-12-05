@@ -75,8 +75,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--artist-purity",
         type=float,
-        default=0.75,
-        help="Minimum fraction of an artist's sampled tracks in one cluster to propagate unsampled tracks (default: 0.75)",
+        default=0.90,
+        help="Minimum fraction of an artist's sampled tracks in one cluster to propagate unsampled tracks (default: 0.90)",
     )
     parser.add_argument(
         "--crawl-unsorted",

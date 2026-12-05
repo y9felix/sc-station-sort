@@ -743,13 +743,85 @@ def _merge_same_genre_clusters(
     return clusters
 
 
+def _build_surviving_tag_profiles(
+    surviving: set[int],
+    cluster_ids: list[set[int]],
+    station_sets: dict[int, set[int]],
+    tag_sets: dict[int, set[str]],
+) -> tuple[dict[int, dict[str, float]], dict[int, set[str]]]:
+    raw_tags: dict[int, Counter[str]] = {}
+    tag_df: Counter[str] = Counter()
+    for k in surviving:
+        tcounts: Counter[str] = Counter()
+        for sid in cluster_ids[k]:
+            st = station_sets.get(sid)
+            tids = st if st else (sid,)
+            for tid in tids:
+                for tag in tag_sets.get(tid, ()):
+                    tcounts[tag] += 1
+        raw_tags[k] = tcounts
+        for tag in tcounts:
+            tag_df[tag] += 1
+
+    n_surv = max(1, len(surviving))
+    profiles: dict[int, dict[str, float]] = {}
+    core_tags: dict[int, set[str]] = {}
+    for k, tcounts in raw_tags.items():
+        if not tcounts:
+            profiles[k] = {}
+            core_tags[k] = set()
+            continue
+        weighted = {
+            tag: cnt * (math.log((1.0 + n_surv) / (1.0 + tag_df[tag])) + 0.5)
+            for tag, cnt in tcounts.items()
+        }
+        normed = _l2_normalize(weighted)
+        profiles[k] = normed
+        top = max(normed.values())
+        core_tags[k] = {tag for tag, val in normed.items() if val >= 0.1 * top}
+    return profiles, core_tags
+
+
+def _assign_tier3(
+    sc_id: int | None,
+    norm_art: str,
+    surviving: set[int],
+    tag_sets: dict[int, set[str]],
+    cluster_tag_profiles: dict[int, dict[str, float]],
+    cluster_core_tags: dict[int, set[str]],
+    inferred_artist_cluster: dict[str, int],
+) -> list[int]:
+    inferred_k = inferred_artist_cluster.get(norm_art)
+    t_rec = tag_sets.get(sc_id, set()) if sc_id is not None else set()
+    if t_rec:
+        rec_vec = _l2_normalize({tag: 1.0 for tag in t_rec})
+        tag_scores = sorted(
+            ((_cosine_sim(rec_vec, cluster_tag_profiles[k]), k) for k in surviving),
+            key=lambda item: (-item[0], item[1]),
+        )
+        if tag_scores:
+            best_score, best_k = tag_scores[0]
+            second_score = tag_scores[1][0] if len(tag_scores) > 1 else 0.0
+            if best_score >= 0.50 and (
+                second_score == 0.0 or best_score >= 2.0 * second_score
+            ):
+                return [best_k]
+        if inferred_k is not None:
+            core = cluster_core_tags.get(inferred_k, set())
+            if core and t_rec.isdisjoint(core):
+                return []
+    if inferred_k is not None:
+        return [inferred_k]
+    return []
+
+
 def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
     min_clusters: int = 5,
     max_clusters: int = 0,
     confidence: float = 0.25,
-    artist_purity: float = 0.75,
+    artist_purity: float = 0.90,
     split_above: int = 3000,
     graph_per_artist: int = 8,
 ) -> PlaylistPlan:
@@ -828,18 +900,6 @@ def build_playlists(
                     for ksid in kept_art:
                         node_weights[sid_to_idx[ksid]] += share
             record_profiles.append((rec, station_sets[sc_id], sc_id))
-            continue
-        art_sids = artist_sampled_ids.get(norm_art)
-        if norm_art in consistent_norm and art_sids:
-            union_set: set[int] = set()
-            kept_art = kept_by_artist.get(norm_art) or art_sids
-            share = 1.0 / len(kept_art)
-            for sid in art_sids:
-                union_set |= station_sets[sid]
-            for ksid in kept_art:
-                if ksid in sid_to_idx:
-                    node_weights[sid_to_idx[ksid]] += share
-            record_profiles.append((rec, union_set, None))
             continue
         record_profiles.append((rec, None, None))
 
@@ -928,8 +988,6 @@ def build_playlists(
         if exclude_sid is None or not rec.sc_url:
             continue
         norm_art = _norm_artist(rec.artist)
-        if norm_art in consistent_norm:
-            continue
         artist_sampled_counts[norm_art] += 1
         kept_sampled = [k for k, _ in qualifying if k in surviving]
         if kept_sampled:
@@ -939,20 +997,25 @@ def build_playlists(
 
     inferred_artist_cluster: dict[str, int] = {}
     for norm_art, total_sampled in artist_sampled_counts.items():
-        if total_sampled < 2:
+        min_sampled = 2 if norm_art in consistent_norm else 5
+        if total_sampled < min_sampled:
             continue
         cc = artist_cluster_counts.get(norm_art)
         if not cc:
             continue
         best_k, best_count = max(cc.items(), key=lambda item: (item[1], -item[0]))
-        if best_count >= 2 and best_count / total_sampled >= artist_purity:
+        if best_count >= min_sampled and best_count / total_sampled >= artist_purity:
             inferred_artist_cluster[norm_art] = best_k
+
+    cluster_tag_profiles, cluster_core_tags = _build_surviving_tag_profiles(
+        surviving, cluster_ids, station_sets, tag_sets
+    )
 
     unsorted: list[Path] = []
     final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
     for (rec, tset, _), (_, qualifying) in zip(record_profiles, record_clusters):
         kept = [k for k, _ in qualifying if k in surviving]
-        if not kept and tset is None and rec.sc_url:
+        if not kept and rec.sc_url:
             sc_id = record_sc_id.get(rec.path)
             tot_hits = total_tf.get(sc_id, 0) if sc_id is not None else 0
             if sc_id is not None and tot_hits >= 2:
@@ -962,9 +1025,15 @@ def build_playlists(
                     if cluster_tf[k].get(sc_id, 0) / tot_hits >= confidence
                 ]
             if not kept:
-                inferred_k = inferred_artist_cluster.get(_norm_artist(rec.artist))
-                if inferred_k is not None:
-                    kept = [inferred_k]
+                kept = _assign_tier3(
+                    sc_id,
+                    _norm_artist(rec.artist),
+                    surviving,
+                    tag_sets,
+                    cluster_tag_profiles,
+                    cluster_core_tags,
+                    inferred_artist_cluster,
+                )
         if not kept:
             unsorted.append(rec.path)
         else:

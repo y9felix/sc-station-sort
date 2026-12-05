@@ -401,40 +401,52 @@ class TestCluster(unittest.TestCase):
 
     def test_post_cluster_artist_propagation_respects_purity(self):
         recs = [
-            TrackRecord(Path("/m/pure/1.mp3"), "pure", "1", "u1"),
-            TrackRecord(Path("/m/pure/2.mp3"), "pure", "2", "u2"),
-            TrackRecord(Path("/m/pure/3.mp3"), "pure", "3", "u3"),
-            TrackRecord(Path("/m/split/4.mp3"), "split", "4", "u4"),
-            TrackRecord(Path("/m/split/5.mp3"), "split", "5", "u5"),
-            TrackRecord(Path("/m/split/6.mp3"), "split", "6", "u6"),
-            TrackRecord(Path("/m/other/7.mp3"), "other", "7", "u7"),
-            TrackRecord(Path("/m/other/8.mp3"), "other", "8", "u8"),
+            TrackRecord(Path(f"/m/pure/{i}.mp3"), "pure", str(i), f"u{i}")
+            for i in range(1, 7)
+        ] + [
+            TrackRecord(Path(f"/m/split/{i}.mp3"), "split", str(i), f"u{i}")
+            for i in range(10, 16)
+        ] + [
+            TrackRecord(Path("/m/other/20.mp3"), "other", "20", "u20"),
+            TrackRecord(Path("/m/other/21.mp3"), "other", "21", "u21"),
         ]
         meta = {
-            1: SCTrack(1, "u1", "pure", "1", "dnb", []),
-            2: SCTrack(2, "u2", "pure", "2", "dnb", []),
-            4: SCTrack(4, "u4", "split", "4", "dnb", []),
-            5: SCTrack(5, "u5", "split", "5", "phonk", []),
-            7: SCTrack(7, "u7", "other", "7", "phonk", []),
-            8: SCTrack(8, "u8", "other", "8", "phonk", []),
+            i: SCTrack(i, f"u{i}", "pure", str(i), "dnb", [])
+            for i in range(1, 6)
+        } | {
+            10: SCTrack(10, "u10", "split", "10", "dnb", []),
+            11: SCTrack(11, "u11", "split", "11", "dnb", []),
+            12: SCTrack(12, "u12", "split", "12", "dnb", []),
+            13: SCTrack(13, "u13", "split", "13", "dnb", []),
+            14: SCTrack(14, "u14", "split", "14", "phonk", []),
+            20: SCTrack(20, "u20", "other", "20", "phonk", []),
+            21: SCTrack(21, "u21", "other", "21", "phonk", []),
         }
         stations = {
-            1: [1, 2, 100],
-            2: [1, 2, 101],
-            4: [1, 2, 4],
-            5: [5, 7, 8],
-            7: [7, 8, 200],
-            8: [7, 8, 201],
+            i: [1, 2, 3, 4, 5, 100]
+            for i in range(1, 6)
+        } | {
+            10: [1, 2, 3, 10],
+            11: [1, 2, 3, 11],
+            12: [1, 2, 3, 12],
+            13: [1, 2, 3, 13],
+            14: [14, 20, 21],
+            20: [20, 21, 200],
+            21: [20, 21, 201],
         }
+        crawl_recs = {i: recs[i - 1] for i in range(1, 6)}
+        crawl_recs.update({10 + idx: recs[6 + idx] for idx in range(5)})
+        crawl_recs[20] = recs[12]
+        crawl_recs[21] = recs[13]
         crawl = CrawlResult(
-            {1: recs[0], 2: recs[1], 4: recs[3], 5: recs[4], 7: recs[6], 8: recs[7]},
+            crawl_recs,
             stations,
             meta,
             set(),
         )
         plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
-        self.assertIn(Path("/m/pure/3.mp3"), plan.playlists["dnb"])
-        self.assertIn(Path("/m/split/6.mp3"), plan.unsorted)
+        self.assertIn(Path("/m/pure/6.mp3"), plan.playlists["dnb"])
+        self.assertIn(Path("/m/split/15.mp3"), plan.unsorted)
 
     def test_reverse_station_scoring_places_unsampled_track_with_2plus_hits(self):
         recs = [
@@ -743,6 +755,101 @@ class TestCluster(unittest.TestCase):
         self.assertIn("breakcore", plan.playlists)
         self.assertIn("ambient", plan.playlists)
         self.assertEqual(len(plan.playlists), 2)
+
+    def test_tier3_tag_first_overrides_artist_majority(self):
+        recs = [
+            TrackRecord(Path(f"/m/brk/{i}.mp3"), "brk", str(i), f"u{i}")
+            for i in range(1, 7)
+        ] + [
+            TrackRecord(Path(f"/m/amb/{i}.mp3"), "amb", str(i), f"u{i}")
+            for i in range(10, 13)
+        ]
+        meta = {
+            i: SCTrack(i, f"u{i}", "brk", str(i), "breakcore", [])
+            for i in range(1, 6)
+        } | {
+            6: SCTrack(6, "u6", "brk", "6", "ambient", []),
+            10: SCTrack(10, "u10", "amb", "10", "ambient", []),
+            11: SCTrack(11, "u11", "amb", "11", "ambient", []),
+            12: SCTrack(12, "u12", "amb", "12", "ambient", []),
+        }
+        stations = {
+            i: [1, 2, 3, 4, 5, 100]
+            for i in range(1, 6)
+        } | {
+            10: [10, 11, 12, 200],
+            11: [10, 11, 12, 200],
+            12: [10, 11, 12, 200],
+        }
+        crawl_recs = {i: recs[i - 1] for i in range(1, 6)}
+        crawl_recs.update({10 + idx: recs[6 + idx] for idx in range(3)})
+        crawl = CrawlResult(crawl_recs, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/brk/6.mp3"), plan.playlists["ambient"])
+        self.assertNotIn(Path("/m/brk/6.mp3"), plan.playlists["breakcore"])
+
+    def test_tier3_conflicting_tag_goes_to_unsorted(self):
+        recs = [
+            TrackRecord(Path(f"/m/brk/{i}.mp3"), "brk", str(i), f"u{i}")
+            for i in range(1, 7)
+        ] + [
+            TrackRecord(Path(f"/m/amb/{i}.mp3"), "amb", str(i), f"u{i}")
+            for i in range(10, 13)
+        ]
+        meta = {
+            i: SCTrack(i, f"u{i}", "brk", str(i), "breakcore", [])
+            for i in range(1, 6)
+        } | {
+            6: SCTrack(6, "u6", "brk", "6", "metal", []),
+            10: SCTrack(10, "u10", "amb", "10", "ambient", []),
+            11: SCTrack(11, "u11", "amb", "11", "ambient", []),
+            12: SCTrack(12, "u12", "amb", "12", "ambient", []),
+        }
+        stations = {
+            i: [1, 2, 3, 4, 5, 100]
+            for i in range(1, 6)
+        } | {
+            10: [10, 11, 12, 200],
+            11: [10, 11, 12, 200],
+            12: [10, 11, 12, 200],
+        }
+        crawl_recs = {i: recs[i - 1] for i in range(1, 6)}
+        crawl_recs.update({10 + idx: recs[6 + idx] for idx in range(3)})
+        crawl = CrawlResult(crawl_recs, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/brk/6.mp3"), plan.unsorted)
+        self.assertNotIn(Path("/m/brk/6.mp3"), plan.playlists["breakcore"])
+
+    def test_consistent_artist_conflicting_tag_goes_to_unsorted(self):
+        recs = [
+            TrackRecord(Path("/m/artA/1.mp3"), "artA", "1", "u1"),
+            TrackRecord(Path("/m/artA/2.mp3"), "artA", "2", "u2"),
+            TrackRecord(Path("/m/artA/3.mp3"), "artA", "3", "u3"),
+            TrackRecord(Path("/m/artB/4.mp3"), "artB", "4", "u4"),
+            TrackRecord(Path("/m/artB/5.mp3"), "artB", "5", "u5"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "artA", "1", "house", []),
+            2: SCTrack(2, "u2", "artA", "2", "house", []),
+            3: SCTrack(3, "u3", "artA", "3", "metal", []),
+            4: SCTrack(4, "u4", "artB", "4", "trance", []),
+            5: SCTrack(5, "u5", "artB", "5", "trance", []),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 100],
+            4: [4, 5, 200],
+            5: [4, 5, 200],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 4: recs[3], 5: recs[4]},
+            stations,
+            meta,
+            {"artA"},
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/artA/3.mp3"), plan.unsorted)
+        self.assertNotIn(Path("/m/artA/3.mp3"), plan.playlists["house"])
 
 
 if __name__ == "__main__":
