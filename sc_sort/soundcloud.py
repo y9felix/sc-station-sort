@@ -577,3 +577,42 @@ class SoundCloudClient:
             for tid in track_ids
             if tid in meta_map
         ]
+
+    def load_cached_for_urls(
+        self, urls: set[str]
+    ) -> tuple[dict[str, SCTrack], dict[int, list[int]], dict[int, SCTrack]]:
+        if not urls:
+            return {}, {}, {}
+        conn = self._connect()
+        try:
+            resolved_by_url: dict[str, SCTrack] = {}
+            needed_ids: set[int] = set()
+            for url, sc_id, payload, missing in conn.execute(
+                "SELECT url, sc_id, json_payload, missing FROM resolved_tracks"
+            ):
+                if missing or sc_id is None or url not in urls or not payload:
+                    continue
+                track = _parse_sc_track(json.loads(payload))
+                resolved_by_url[url] = track
+                needed_ids.add(sc_id)
+
+            stations_by_id: dict[int, list[int]] = {}
+            if needed_ids:
+                for sc_id, tids_json in conn.execute(
+                    "SELECT sc_id, track_ids_json FROM stations"
+                ):
+                    if sc_id in needed_ids:
+                        tids = [int(x) for x in json.loads(tids_json)]
+                        stations_by_id[sc_id] = tids
+                        needed_ids.update(tids)
+
+            meta_by_id: dict[int, SCTrack] = {}
+            if needed_ids:
+                for sc_id, payload in conn.execute(
+                    "SELECT sc_id, json_payload FROM track_meta"
+                ):
+                    if sc_id in needed_ids:
+                        meta_by_id[sc_id] = _parse_sc_track(json.loads(payload))
+            return resolved_by_url, stations_by_id, meta_by_id
+        finally:
+            conn.close()

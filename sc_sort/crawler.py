@@ -183,6 +183,29 @@ def crawl_library(
                 track_meta,
             )
 
+    if isinstance(client, SoundCloudClient):
+        norm_by_record: dict[Path, str] = {}
+        url_set: set[str] = set()
+        for rec in records:
+            if rec.sc_url:
+                norm = normalize_sc_url(rec.sc_url) or rec.sc_url.strip()
+                if norm:
+                    norm_by_record[rec.path] = norm
+                    url_set.add(norm)
+        resolved_by_url, cached_stations, cached_meta = client.load_cached_for_urls(url_set)
+        track_meta.update(cached_meta)
+        for rec in records:
+            norm = norm_by_record.get(rec.path)
+            if not norm:
+                continue
+            sc_track = resolved_by_url.get(norm)
+            if sc_track is None:
+                continue
+            local_by_id.setdefault(sc_track.sc_id, rec)
+            track_meta.setdefault(sc_track.sc_id, sc_track)
+            if sc_track.sc_id in cached_stations and sc_track.sc_id not in stations:
+                stations[sc_track.sc_id] = cached_stations[sc_track.sc_id]
+
     return CrawlResult(
         local_by_id=local_by_id,
         stations=stations,

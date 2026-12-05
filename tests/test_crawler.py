@@ -1,10 +1,12 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
 from sc_sort.crawler import CrawlResult, crawl_library, crawl_unsorted
 from sc_sort.indexer import TrackRecord
-from sc_sort.soundcloud import SCTrack
+from sc_sort.soundcloud import SCTrack, SoundCloudClient
 
 
 class TestCrawler(unittest.TestCase):
@@ -313,6 +315,46 @@ class TestCrawler(unittest.TestCase):
         self.assertIn(1, crawl.stations)
         self.assertIn(3, crawl.stations)
         self.assertNotIn(2, crawl.stations)
+
+    def test_crawl_library_loads_extra_cached_stations_beyond_max_per_artist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            client = SoundCloudClient(db, offline=False, min_delay=0.0)
+            client._client_id = "cid"
+            records = [
+                TrackRecord(Path(f"/m/artA/t{i}.mp3"), "artA", f"t{i}", f"https://soundcloud.com/a/t{i}")
+                for i in range(4)
+            ]
+            conn = client._connect()
+            try:
+                for i in range(4):
+                    payload = json.dumps({
+                        "id": 100 + i,
+                        "permalink_url": f"https://soundcloud.com/a/t{i}",
+                        "user": {"username": "artA"},
+                        "title": f"t{i}",
+                        "genre": "dnb",
+                        "tag_list": "",
+                    })
+                    conn.execute(
+                        "INSERT INTO resolved_tracks (url, sc_id, json_payload, missing) VALUES (?, ?, ?, 0)",
+                        (f"https://soundcloud.com/a/t{i}", 100 + i, payload),
+                    )
+                    conn.execute(
+                        "INSERT INTO track_meta (sc_id, json_payload) VALUES (?, ?)",
+                        (100 + i, payload),
+                    )
+                    conn.execute(
+                        "INSERT INTO stations (sc_id, track_ids_json) VALUES (?, ?)",
+                        (100 + i, json.dumps([100 + i])),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            offline_client = SoundCloudClient(db, offline=True, min_delay=0.0)
+            res = crawl_library(records, offline_client, initial_per_artist=1, max_per_artist=2)
+            self.assertEqual(set(res.stations.keys()), {100, 101, 102, 103})
 
 
 if __name__ == "__main__":
