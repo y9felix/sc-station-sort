@@ -719,10 +719,10 @@ def _merge_same_genre_clusters(
                     continue
                 eligible = False
                 if tag_profiles[i] and tag_profiles[j]:
-                    if (
-                        top_tags[i] == top_tags[j]
-                        or _cosine_sim(tag_profiles[i], tag_profiles[j]) >= merge_threshold
-                    ):
+                    if top_tags[i] == top_tags[j]:
+                        if aff >= 0.002:
+                            eligible = True
+                    elif aff >= 0.05 and _cosine_sim(tag_profiles[i], tag_profiles[j]) >= max(merge_threshold, 0.80):
                         eligible = True
                 elif not tag_profiles[i] and strongest_nbr.get(i, (-1, 0.0))[0] == j:
                     eligible = True
@@ -909,19 +909,20 @@ def build_playlists(
         for sc_id, meta in crawl.track_meta.items()
     }
     adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
+    min_seed_cluster_size = min(min_cluster_size, max(2, len(graph_ids) // 200))
     selected = _select_clusters(
         adj,
         two_m,
         node_weights,
         min_clusters=min_clusters,
         max_clusters=max_clusters,
-        min_cluster_size=min_cluster_size,
+        min_cluster_size=min_seed_cluster_size,
     )
     selected = _split_oversized_clusters(
         selected,
         adj,
         node_weights,
-        min_cluster_size=min_cluster_size,
+        min_cluster_size=min_seed_cluster_size,
         split_above=split_above,
     )
 
@@ -974,11 +975,7 @@ def build_playlists(
             assigned_paths[k].append(rec.path)
             assigned_meta_items[k].append((exclude_sid, score))
 
-    surviving = {
-        k
-        for k, paths in enumerate(assigned_paths)
-        if len(_dedupe_paths(paths)) >= min_cluster_size
-    }
+    all_clusters = set(range(len(cluster_ids)))
 
     artist_sampled_counts: dict[str, int] = Counter()
     artist_cluster_counts: dict[str, Counter[int]] = {}
@@ -989,7 +986,7 @@ def build_playlists(
             continue
         norm_art = _norm_artist(rec.artist)
         artist_sampled_counts[norm_art] += 1
-        kept_sampled = [k for k, _ in qualifying if k in surviving]
+        kept_sampled = [k for k, _ in qualifying if k in all_clusters]
         if kept_sampled:
             cc = artist_cluster_counts.setdefault(norm_art, Counter())
             for k in kept_sampled:
@@ -1008,36 +1005,50 @@ def build_playlists(
             inferred_artist_cluster[norm_art] = best_k
 
     cluster_tag_profiles, cluster_core_tags = _build_surviving_tag_profiles(
-        surviving, cluster_ids, station_sets, tag_sets
+        all_clusters, cluster_ids, station_sets, tag_sets
     )
 
-    unsorted: list[Path] = []
-    final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
+    candidate_paths: dict[int, list[Path]] = {k: [] for k in all_clusters}
+    record_final: list[tuple[TrackRecord, list[int]]] = []
     for (rec, tset, _), (_, qualifying) in zip(record_profiles, record_clusters):
-        kept = [k for k, _ in qualifying if k in surviving]
+        kept = [k for k, _ in qualifying if k in all_clusters]
         if not kept and rec.sc_url:
             sc_id = record_sc_id.get(rec.path)
             tot_hits = total_tf.get(sc_id, 0) if sc_id is not None else 0
             if sc_id is not None and tot_hits >= 2:
                 kept = [
                     k
-                    for k in surviving
+                    for k in all_clusters
                     if cluster_tf[k].get(sc_id, 0) / tot_hits >= confidence
                 ]
             if not kept:
                 kept = _assign_tier3(
                     sc_id,
                     _norm_artist(rec.artist),
-                    surviving,
+                    all_clusters,
                     tag_sets,
                     cluster_tag_profiles,
                     cluster_core_tags,
                     inferred_artist_cluster,
                 )
-        if not kept:
+        record_final.append((rec, kept))
+        for k in kept:
+            candidate_paths[k].append(rec.path)
+
+    surviving = {
+        k
+        for k, paths in candidate_paths.items()
+        if len(_dedupe_paths(paths)) >= min_cluster_size
+    }
+
+    unsorted: list[Path] = []
+    final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
+    for rec, kept in record_final:
+        kept_surviving = [k for k in kept if k in surviving]
+        if not kept_surviving:
             unsorted.append(rec.path)
         else:
-            for k in kept:
+            for k in kept_surviving:
                 final_paths[k].append(rec.path)
 
     raw_names = _name_clusters(
