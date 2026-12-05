@@ -188,7 +188,7 @@ def _build_idf_graph(
                 if inter > 0:
                     mult = 1.0 + 0.5 * (inter / len(tu | tv))
                 else:
-                    mult = 0.25
+                    mult = 0.05
                 nbrs[v] *= mult
                 adj[v][u] *= mult
 
@@ -413,6 +413,46 @@ def _select_clusters(
     return best_valid
 
 
+def _has_competing_genres(
+    cluster: list[int],
+    graph_ids: list[int],
+    tag_sets: dict[int, set[str]],
+) -> bool:
+    counts: Counter[str] = Counter()
+    seed_tags: list[set[str]] = []
+    for u in cluster:
+        tset = tag_sets.get(graph_ids[u])
+        if tset:
+            seed_tags.append(tset)
+            for tag in tset:
+                counts[tag] += 1
+    frequent = [(tag, cnt) for tag, cnt in counts.most_common() if cnt >= 10]
+    if len(frequent) < 2:
+        return False
+    top_tag, top_cnt = frequent[0]
+    for other_tag, other_cnt in frequent[1:]:
+        if other_cnt < 0.35 * top_cnt:
+            break
+        co_occur = sum(1 for tset in seed_tags if top_tag in tset and other_tag in tset)
+        if co_occur < 0.25 * other_cnt:
+            return True
+    return False
+
+
+def _artist_has_conflicting_tags(
+    sids: list[int] | tuple[int, ...],
+    tag_sets: dict[int, set[str]],
+) -> bool:
+    non_empty = [tag_sets[sid] for sid in sids if tag_sets.get(sid)]
+    if len(non_empty) < 2:
+        return False
+    for i in range(len(non_empty)):
+        for j in range(i + 1, len(non_empty)):
+            if non_empty[i].isdisjoint(non_empty[j]):
+                return True
+    return False
+
+
 def _split_oversized_clusters(
     clusters: list[list[int]],
     adj: list[dict[int, float]],
@@ -420,6 +460,9 @@ def _split_oversized_clusters(
     min_cluster_size: int,
     split_above: int,
     depth: int = 0,
+    graph_ids: list[int] | None = None,
+    tag_sets: dict[int, set[str]] | None = None,
+    expanded_weights: list[float] | None = None,
 ) -> list[list[int]]:
     if split_above <= 0 or depth >= 2:
         return clusters
@@ -427,7 +470,18 @@ def _split_oversized_clusters(
     result: list[list[int]] = []
     for cluster in clusters:
         weight = sum(node_weights[u] for u in cluster)
-        if weight <= split_above or len(cluster) < 2 * min_cluster_size:
+        exp_weight = (
+            sum(expanded_weights[u] for u in cluster)
+            if expanded_weights is not None
+            else weight
+        )
+        competing = (
+            graph_ids is not None
+            and tag_sets is not None
+            and _has_competing_genres(cluster, graph_ids, tag_sets)
+        )
+        should_split = (weight > split_above or exp_weight > split_above or competing)
+        if not should_split or len(cluster) < 2 * min_cluster_size:
             result.append(cluster)
             continue
 
@@ -459,6 +513,9 @@ def _split_oversized_clusters(
                     min_cluster_size,
                     split_above,
                     depth=depth + 1,
+                    graph_ids=graph_ids,
+                    tag_sets=tag_sets,
+                    expanded_weights=expanded_weights,
                 )
             )
     return result
@@ -882,25 +939,31 @@ def build_playlists(
 
     sid_to_idx = {sid: idx for idx, sid in enumerate(graph_ids)}
     node_weights = [0.0] * len(graph_ids)
+    expanded_weights = [0.0] * len(graph_ids)
 
     record_profiles: list[tuple[TrackRecord, set[int] | None, int | None]] = []
     for rec in records:
+        norm_art = _norm_artist(rec.artist)
+        kept_art = kept_by_artist.get(norm_art, ())
         if not rec.sc_url:
             record_profiles.append((rec, None, None))
             continue
         sc_id = record_sc_id.get(rec.path)
-        norm_art = _norm_artist(rec.artist)
         if sc_id is not None and sc_id in station_sets:
             if sc_id in sid_to_idx:
                 node_weights[sid_to_idx[sc_id]] += 1.0
-            else:
-                kept_art = kept_by_artist.get(norm_art, ())
-                if kept_art:
-                    share = 1.0 / len(kept_art)
-                    for ksid in kept_art:
-                        node_weights[sid_to_idx[ksid]] += share
+                expanded_weights[sid_to_idx[sc_id]] += 1.0
+            elif kept_art:
+                share = 1.0 / len(kept_art)
+                for ksid in kept_art:
+                    node_weights[sid_to_idx[ksid]] += share
+                    expanded_weights[sid_to_idx[ksid]] += share
             record_profiles.append((rec, station_sets[sc_id], sc_id))
             continue
+        if kept_art:
+            share = 1.0 / len(kept_art)
+            for ksid in kept_art:
+                expanded_weights[sid_to_idx[ksid]] += share
         record_profiles.append((rec, None, None))
 
     excluded_artists = _build_excluded_artists(crawl, records)
@@ -924,6 +987,9 @@ def build_playlists(
         node_weights,
         min_cluster_size=min_seed_cluster_size,
         split_above=split_above,
+        graph_ids=graph_ids,
+        tag_sets=tag_sets,
+        expanded_weights=expanded_weights,
     )
 
     if not selected:
@@ -994,6 +1060,8 @@ def build_playlists(
 
     inferred_artist_cluster: dict[str, int] = {}
     for norm_art, total_sampled in artist_sampled_counts.items():
+        if _artist_has_conflicting_tags(artist_sampled_ids.get(norm_art, ()), tag_sets):
+            continue
         min_sampled = 2 if norm_art in consistent_norm else 5
         if total_sampled < min_sampled:
             continue

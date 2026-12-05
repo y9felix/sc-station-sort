@@ -626,7 +626,7 @@ class TestCluster(unittest.TestCase):
         weighted_adj_4, _ = _build_idf_graph(sampled_4, station_sets_4, idf_4, tag_sets=tag_sets)
 
         self.assertAlmostEqual(weighted_adj_4[0][1], base_adj_4[0][1] * 1.5)
-        self.assertAlmostEqual(weighted_adj_4[1][2], base_adj_4[1][2] * 0.25)
+        self.assertAlmostEqual(weighted_adj_4[1][2], base_adj_4[1][2] * 0.05)
 
         clusters = _louvain(weighted_adj_4, 4, 1.0)
         cluster_sets = {frozenset(c) for c in clusters}
@@ -850,6 +850,74 @@ class TestCluster(unittest.TestCase):
         plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
         self.assertIn(Path("/m/artA/3.mp3"), plan.unsorted)
         self.assertNotIn(Path("/m/artA/3.mp3"), plan.playlists["house"])
+
+    def test_artist_with_conflicting_sampled_tags_does_not_propagate_to_untagged(self):
+        recs = [
+            TrackRecord(Path("/m/mixed/1.mp3"), "mixed", "1", "u1"),
+            TrackRecord(Path("/m/mixed/2.mp3"), "mixed", "2", "u2"),
+            TrackRecord(Path("/m/mixed/3.mp3"), "mixed", "3", "u3"),
+            TrackRecord(Path("/m/mixed/4.mp3"), "mixed", "4", "u4"),
+            TrackRecord(Path("/m/mixed/5.mp3"), "mixed", "5", "u5"),
+            TrackRecord(Path("/m/mixed/6.mp3"), "mixed", "6", None),
+            TrackRecord(Path("/m/other/7.mp3"), "other", "7", "u7"),
+            TrackRecord(Path("/m/other/8.mp3"), "other", "8", "u8"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "mixed", "1", "jumpstyle", []),
+            2: SCTrack(2, "u2", "mixed", "2", "jumpstyle", []),
+            3: SCTrack(3, "u3", "mixed", "3", "jumpstyle", []),
+            4: SCTrack(4, "u4", "mixed", "4", "jumpstyle", []),
+            5: SCTrack(5, "u5", "mixed", "5", "ambient", []),
+            7: SCTrack(7, "u7", "other", "7", "techno", []),
+            8: SCTrack(8, "u8", "other", "8", "techno", []),
+        }
+        stations = {
+            1: [1, 2, 3, 4, 5, 100],
+            2: [1, 2, 3, 4, 5, 101],
+            3: [1, 2, 3, 4, 5, 102],
+            4: [1, 2, 3, 4, 5, 103],
+            5: [1, 2, 3, 4, 5, 104],
+            7: [7, 8, 200],
+            8: [7, 8, 201],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 3: recs[2], 4: recs[3], 5: recs[4], 7: recs[6], 8: recs[7]},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.20, artist_purity=0.90)
+        self.assertIn(Path("/m/mixed/6.mp3"), plan.unsorted)
+
+    def test_split_above_triggers_on_competing_genres(self):
+        from sc_sort.cluster import _split_oversized_clusters
+
+        n_a = 12
+        n_b = 12
+        graph_ids = list(range(1, n_a + n_b + 1))
+        tag_sets = {
+            **{i: {"jumpstyle"} for i in range(1, n_a + 1)},
+            **{i: {"ambient"} for i in range(n_a + 1, n_a + n_b + 1)},
+        }
+        adj = [{} for _ in range(n_a + n_b)]
+        for i in range(n_a):
+            for j in range(i + 1, n_a):
+                adj[i][j] = adj[j][i] = 10.0
+        for i in range(n_a, n_a + n_b):
+            for j in range(i + 1, n_a + n_b):
+                adj[i][j] = adj[j][i] = 10.0
+        adj[0][n_a] = adj[n_a][0] = 0.05
+        node_weights = [1.0] * (n_a + n_b)
+        parts = _split_oversized_clusters(
+            [list(range(n_a + n_b))],
+            adj,
+            node_weights,
+            min_cluster_size=5,
+            split_above=1200,
+            graph_ids=graph_ids,
+            tag_sets=tag_sets,
+        )
+        self.assertEqual(len(parts), 2)
 
 
 if __name__ == "__main__":
