@@ -628,6 +628,121 @@ def _name_clusters(
     return names
 
 
+def _l2_normalize(vec: dict) -> dict:
+    norm_sq = sum(v * v for v in vec.values())
+    if norm_sq <= 0.0:
+        return {}
+    inv = 1.0 / math.sqrt(norm_sq)
+    return {k: v * inv for k, v in vec.items()}
+
+
+def _cosine_sim(a: dict, b: dict) -> float:
+    if not a or not b:
+        return 0.0
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(v * b[k] for k, v in a.items() if k in b)
+
+
+def _merge_same_genre_clusters(
+    cluster_ids: list[set[int]],
+    station_sets: dict[int, set[int]],
+    idf: dict[int, float],
+    tag_sets: dict[int, set[str]],
+    merge_threshold: float = 0.60,
+) -> list[set[int]]:
+    clusters = [set(c) for c in cluster_ids if c]
+    if len(clusters) <= 1:
+        return clusters
+
+    while len(clusters) > 1:
+        n = len(clusters)
+        station_vecs: list[dict[int, float]] = []
+        raw_tags: list[Counter[str]] = []
+        tag_df: Counter[str] = Counter()
+
+        for cids in clusters:
+            svec: dict[int, float] = {}
+            tcounts: Counter[str] = Counter()
+            for sid in cids:
+                st = station_sets.get(sid)
+                tids = st if st else (sid,)
+                for tid in tids:
+                    w = idf.get(tid, 0.0)
+                    if w > 0.0 and st is not None:
+                        svec[tid] = svec.get(tid, 0.0) + w
+                    for tag in tag_sets.get(tid, ()):
+                        tcounts[tag] += 1
+            station_vecs.append(_l2_normalize(svec))
+            raw_tags.append(tcounts)
+            for tag in tcounts:
+                tag_df[tag] += 1
+
+        tag_profiles: list[dict[str, float]] = []
+        top_tags: list[str | None] = []
+        for tcounts in raw_tags:
+            if not tcounts:
+                tag_profiles.append({})
+                top_tags.append(None)
+                continue
+            weighted = {
+                tag: cnt * (math.log((1.0 + n) / (1.0 + tag_df[tag])) + 0.5)
+                for tag, cnt in tcounts.items()
+            }
+            normed = _l2_normalize(weighted)
+            tag_profiles.append(normed)
+            top_tags.append(min(normed.items(), key=lambda item: (-item[1], item[0]))[0])
+
+        strongest_nbr: dict[int, tuple[int, float]] = {}
+        for u in range(n):
+            if tag_profiles[u]:
+                continue
+            best_v = -1
+            best_aff = 0.0
+            for v in range(n):
+                if v == u:
+                    continue
+                aff = _cosine_sim(station_vecs[u], station_vecs[v])
+                if aff > best_aff:
+                    best_aff = aff
+                    best_v = v
+            if best_v >= 0 and best_aff >= 0.15 and tag_profiles[best_v]:
+                strongest_nbr[u] = (best_v, best_aff)
+
+        best_pair: tuple[int, int] | None = None
+        best_pair_aff = 0.0
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                aff = _cosine_sim(station_vecs[i], station_vecs[j])
+                if aff <= 0.0:
+                    continue
+                eligible = False
+                if tag_profiles[i] and tag_profiles[j]:
+                    if (
+                        top_tags[i] == top_tags[j]
+                        or _cosine_sim(tag_profiles[i], tag_profiles[j]) >= merge_threshold
+                    ):
+                        eligible = True
+                elif not tag_profiles[i] and strongest_nbr.get(i, (-1, 0.0))[0] == j:
+                    eligible = True
+                elif not tag_profiles[j] and strongest_nbr.get(j, (-1, 0.0))[0] == i:
+                    eligible = True
+
+                if eligible and aff > best_pair_aff:
+                    best_pair_aff = aff
+                    best_pair = (i, j)
+
+        if best_pair is None:
+            break
+
+        i, j = best_pair
+        clusters[i] |= clusters[j]
+        clusters.pop(j)
+
+    return clusters
+
+
 def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
@@ -757,6 +872,7 @@ def build_playlists(
         )
 
     cluster_ids = [{graph_ids[idx] for idx in cluster} for cluster in selected]
+    cluster_ids = _merge_same_genre_clusters(cluster_ids, station_sets, idf, tag_sets)
     clustered_sids = {sid for cids in cluster_ids for sid in cids}
     cluster_tf: list[Counter[int]] = []
     total_tf: Counter[int] = Counter()

@@ -665,6 +665,85 @@ class TestCluster(unittest.TestCase):
         self.assertIn("necrotrap", plan.playlists)
         self.assertNotIn("xelishurt", plan.playlists)
 
+    def test_pre_scoring_merge_reunites_split_genre_shards(self):
+        recs = [
+            TrackRecord(Path(f"/m/a/{i}.mp3"), f"a{i}", str(i), f"u{i}")
+            for i in range(1, 7)
+        ] + [
+            TrackRecord(Path("/m/u/99.mp3"), "u99", "99", "u99"),
+        ]
+        meta = {
+            i: SCTrack(i, f"u{i}", f"a{i}", str(i), "Electronic", ["trashwave"])
+            for i in range(1, 7)
+        }
+        meta[99] = SCTrack(99, "u99", "u99", "99", "Electronic", ["trashwave"])
+        stations = {
+            1: [1, 2, 3, 101, 99, 500],
+            2: [1, 2, 3, 101],
+            3: [1, 2, 3, 101],
+            4: [4, 5, 6, 201, 99, 500],
+            5: [4, 5, 6, 201],
+            6: [4, 5, 6, 201],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 7)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.6,
+            split_above=4,
+        )
+        self.assertEqual(set(plan.playlists.keys()), {"trashwave"})
+        self.assertIn(Path("/m/u/99.mp3"), plan.playlists["trashwave"])
+        self.assertEqual(plan.unsorted, [])
+
+    def test_pre_scoring_merge_keeps_distinct_genres_separate(self):
+        recs = [
+            TrackRecord(Path(f"/m/a/{i}.mp3"), f"a{i}", str(i), f"u{i}")
+            for i in range(1, 4)
+        ] + [
+            TrackRecord(Path(f"/m/b/{i}.mp3"), f"b{i}", str(i), f"u{i}")
+            for i in range(4, 7)
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "a1", "1", "breakcore", ["glitch"]),
+            2: SCTrack(2, "u2", "a2", "2", "breakcore", ["glitch"]),
+            3: SCTrack(3, "u3", "a3", "3", "breakcore", ["glitch"]),
+            4: SCTrack(4, "u4", "b4", "4", "ambient", ["drone"]),
+            5: SCTrack(5, "u5", "b5", "5", "ambient", ["drone"]),
+            6: SCTrack(6, "u6", "b6", "6", "ambient", ["drone"]),
+        }
+        stations = {
+            1: [101, 102, 103, 104, 500],
+            2: [101, 102, 103, 104],
+            3: [101, 102, 103, 104],
+            4: [201, 202, 203, 204, 500],
+            5: [201, 202, 203, 204],
+            6: [201, 202, 203, 204],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 7)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.25,
+        )
+        self.assertIn("breakcore", plan.playlists)
+        self.assertIn("ambient", plan.playlists)
+        self.assertEqual(len(plan.playlists), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
