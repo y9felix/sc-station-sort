@@ -1099,6 +1099,26 @@ def build_playlists(
                     cluster_core_tags,
                     inferred_artist_cluster,
                 )
+            if not kept and sc_id is not None and tot_hits >= 1:
+                hit_counts = [
+                    (k, cluster_tf[k].get(sc_id, 0) - (1 if sc_id in cluster_ids[k] else 0))
+                    for k in all_clusters
+                ]
+                hit_counts = [(k, cnt) for k, cnt in hit_counts if cnt >= 1]
+                if hit_counts:
+                    max_hits = max(cnt for _, cnt in hit_counts)
+                    top_k = [k for k, cnt in hit_counts if cnt == max_hits]
+                    if len(top_k) > 1:
+                        t_rec = tag_sets.get(sc_id)
+                        if t_rec:
+                            t_vec = _l2_normalize({t: 1.0 for t in t_rec})
+                            best_tag_k = max(
+                                top_k,
+                                key=lambda k: (_cosine_sim(t_vec, cluster_tag_profiles.get(k, {})), -k),
+                            )
+                            if _cosine_sim(t_vec, cluster_tag_profiles.get(best_tag_k, {})) > 0.0:
+                                top_k = [best_tag_k]
+                    kept = top_k
         record_final.append((rec, kept))
         for k in kept:
             candidate_paths[k].append(rec.path)
