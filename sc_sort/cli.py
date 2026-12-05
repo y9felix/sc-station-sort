@@ -61,12 +61,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Sub-cluster any cluster larger than this many tracks, 0 to disable (default: 3000)",
     )
     parser.add_argument(
-        "--graph-per-artist",
-        type=int,
-        default=8,
-        help="Maximum stations per artist used to build Louvain communities, 0 for unlimited (default: 8)",
-    )
-    parser.add_argument(
         "--confidence",
         type=float,
         default=0.25,
@@ -119,7 +113,6 @@ def main(argv: list[str] | None = None) -> int:
         confidence=args.confidence,
         artist_purity=args.artist_purity,
         split_above=args.split_above,
-        graph_per_artist=args.graph_per_artist,
     )
     if args.crawl_unsorted and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
@@ -131,7 +124,6 @@ def main(argv: list[str] | None = None) -> int:
             confidence=args.confidence,
             artist_purity=args.artist_purity,
             split_above=args.split_above,
-            graph_per_artist=args.graph_per_artist,
         )
     try:
         counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)
