@@ -532,6 +532,44 @@ class TestCluster(unittest.TestCase):
         self.assertIn("hardstyle", plan.playlists)
         self.assertIn("breakcore", plan.playlists)
 
+    def test_graph_per_artist_caps_graph_nodes_while_scoring_all_stations(self):
+        recs = [
+            TrackRecord(Path(f"/m/a/{i}.mp3"), "a", str(i), f"u{i}")
+            for i in range(4)
+        ] + [
+            TrackRecord(Path(f"/m/b/{i}.mp3"), "b", str(i), f"u{4 + i}")
+            for i in range(2)
+        ]
+        meta = {
+            i: SCTrack(i, f"u{i}", "a" if i < 4 else "b", str(i), "dnb" if i < 4 else "phonk", [])
+            for i in range(6)
+        }
+        stations = {
+            0: [0, 1, 2, 3],
+            1: [0, 1, 2, 3],
+            2: [0, 1, 2, 3],
+            3: [0, 1, 2, 3],
+            4: [4, 5],
+            5: [4, 5],
+        }
+        crawl = CrawlResult(
+            {i: recs[i] for i in range(6)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.25,
+            graph_per_artist=2,
+        )
+        self.assertEqual(len(plan.playlists["dnb"]), 4)
+        self.assertEqual(len(plan.playlists["phonk"]), 2)
+        self.assertEqual(plan.unsorted, [])
+
 
 if __name__ == "__main__":
     unittest.main()
