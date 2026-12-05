@@ -308,15 +308,16 @@ def _select_clusters(
         return cache[key]
 
     valid_1, _ = eval_gamma(1.0)
-    if min_clusters <= len(valid_1) <= max_clusters:
+    if min_clusters <= len(valid_1) and (max_clusters <= 0 or len(valid_1) <= max_clusters):
         return valid_1
 
+    upper = max_clusters if max_clusters > 0 else 1_000_000_000
     if len(valid_1) < min_clusters:
         found = _sweep_gammas(
             eval_gamma,
             [1.2, 1.5, 1.8, 2.2, 2.8, 3.5, 4.5, 6.0, 8.0, 12.0],
             min_clusters,
-            max_clusters,
+            upper,
             increasing=True,
         )
     else:
@@ -324,7 +325,7 @@ def _select_clusters(
             eval_gamma,
             [0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.1, 0.05, 0.01],
             min_clusters,
-            max_clusters,
+            upper,
             increasing=False,
         )
     if found is not None:
@@ -335,19 +336,70 @@ def _select_clusters(
     def rank_key(item: tuple[list[list[int]], float]) -> tuple[int, int, float]:
         valid, mod = item
         count = len(valid)
-        if min_clusters <= count <= max_clusters:
+        if min_clusters <= count <= upper:
             return (0, 0, -mod)
-        if count > max_clusters:
-            return (1, count - max_clusters, -mod)
+        if count > upper:
+            return (1, count - upper, -mod)
         return (2, min_clusters - count, -mod)
 
     best_valid, _ = min(candidates, key=rank_key)
-    if len(best_valid) > max_clusters:
+    if max_clusters > 0 and len(best_valid) > max_clusters:
         best_valid = sorted(
             best_valid,
             key=lambda c: (-sum(node_weights[u] for u in c), min(c)),
         )[:max_clusters]
     return best_valid
+
+
+def _split_oversized_clusters(
+    clusters: list[list[int]],
+    adj: list[dict[int, float]],
+    node_weights: list[float],
+    min_cluster_size: int,
+    split_above: int,
+    depth: int = 0,
+) -> list[list[int]]:
+    if split_above <= 0 or depth >= 2:
+        return clusters
+
+    result: list[list[int]] = []
+    for cluster in clusters:
+        weight = sum(node_weights[u] for u in cluster)
+        if weight <= split_above or len(cluster) < 2 * min_cluster_size:
+            result.append(cluster)
+            continue
+
+        idx_map = {u: i for i, u in enumerate(cluster)}
+        sub_adj: list[dict[int, float]] = [{} for _ in cluster]
+        for i, u in enumerate(cluster):
+            for v, w in adj[u].items():
+                j = idx_map.get(v)
+                if j is not None:
+                    sub_adj[i][j] = w
+        sub_weights = [node_weights[u] for u in cluster]
+
+        split_parts: list[list[int]] | None = None
+        for gamma in (1.2, 1.5, 2.0, 3.0):
+            raw = _louvain(sub_adj, len(cluster), gamma)
+            valid = _valid_clusters(raw, sub_weights, min_cluster_size)
+            if len(valid) >= 2:
+                split_parts = [[cluster[i] for i in part] for part in valid]
+                break
+
+        if split_parts is None:
+            result.append(cluster)
+        else:
+            result.extend(
+                _split_oversized_clusters(
+                    split_parts,
+                    adj,
+                    node_weights,
+                    min_cluster_size,
+                    split_above,
+                    depth=depth + 1,
+                )
+            )
+    return result
 
 
 def _score_track_clusters(
@@ -491,15 +543,17 @@ def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
     min_clusters: int = 5,
-    max_clusters: int = 20,
+    max_clusters: int = 0,
     confidence: float = 0.25,
     artist_purity: float = 0.75,
+    split_above: int = 3000,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
 
     min_clusters = max(1, min_clusters)
-    max_clusters = max(min_clusters, max_clusters)
+    if max_clusters > 0:
+        max_clusters = max(min_clusters, max_clusters)
     min_cluster_size = max(2, len(records) // 200)
 
     station_sets = {
@@ -561,6 +615,13 @@ def build_playlists(
         min_clusters=min_clusters,
         max_clusters=max_clusters,
         min_cluster_size=min_cluster_size,
+    )
+    selected = _split_oversized_clusters(
+        selected,
+        adj,
+        node_weights,
+        min_cluster_size=min_cluster_size,
+        split_above=split_above,
     )
 
     if not selected:

@@ -51,8 +51,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-clusters",
         type=int,
-        default=20,
-        help="Maximum number of genre clusters (default: 20)",
+        default=0,
+        help="Maximum number of genre clusters, 0 for unlimited (default: 0)",
+    )
+    parser.add_argument(
+        "--split-above",
+        type=int,
+        default=3000,
+        help="Sub-cluster any cluster larger than this many tracks, 0 to disable (default: 3000)",
     )
     parser.add_argument(
         "--confidence",
@@ -106,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         max_clusters=args.max_clusters,
         confidence=args.confidence,
         artist_purity=args.artist_purity,
+        split_above=args.split_above,
     )
     if args.crawl_unsorted and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
@@ -116,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             max_clusters=args.max_clusters,
             confidence=args.confidence,
             artist_purity=args.artist_purity,
+            split_above=args.split_above,
         )
     try:
         counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)

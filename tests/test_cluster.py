@@ -494,6 +494,44 @@ class TestCluster(unittest.TestCase):
         self.assertIn("jumpstyle", plan.playlists)
         self.assertNotIn("electronic", plan.playlists)
 
+    def test_split_above_subclusters_oversized_cluster(self):
+        recs = [
+            TrackRecord(Path(f"/m/a/{i}.mp3"), "a", str(i), f"u{i}")
+            for i in range(6)
+        ]
+        meta = {
+            0: SCTrack(0, "u0", "a", "0", "hardstyle", []),
+            1: SCTrack(1, "u1", "a", "1", "hardstyle", []),
+            2: SCTrack(2, "u2", "a", "2", "hardstyle", []),
+            3: SCTrack(3, "u3", "a", "3", "breakcore", []),
+            4: SCTrack(4, "u4", "a", "4", "breakcore", []),
+            5: SCTrack(5, "u5", "a", "5", "breakcore", []),
+        }
+        stations = {
+            0: [0, 1, 2, 3],
+            1: [0, 1, 2],
+            2: [0, 1, 2],
+            3: [3, 4, 5, 0],
+            4: [3, 4, 5],
+            5: [3, 4, 5],
+        }
+        crawl = CrawlResult(
+            {i: recs[i] for i in range(6)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=1,
+            max_clusters=0,
+            confidence=0.25,
+            split_above=4,
+        )
+        self.assertIn("hardstyle", plan.playlists)
+        self.assertIn("breakcore", plan.playlists)
+
 
 if __name__ == "__main__":
     unittest.main()
