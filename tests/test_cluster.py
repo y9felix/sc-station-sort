@@ -464,6 +464,36 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/split/9.mp3"), plan.playlists["dnb"])
         self.assertNotIn(Path("/m/split/9.mp3"), plan.unsorted)
 
+    def test_specific_subgenre_tag_beats_generic_electronic_umbrella(self):
+        recs = [
+            TrackRecord(Path("/m/a/1.mp3"), "a", "1", "u1"),
+            TrackRecord(Path("/m/a/2.mp3"), "a", "2", "u2"),
+            TrackRecord(Path("/m/b/3.mp3"), "b", "3", "u3"),
+            TrackRecord(Path("/m/b/4.mp3"), "b", "4", "u4"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "a", "1", "Electronic", ["trashwave"]),
+            2: SCTrack(2, "u2", "a", "2", "Electronic", ["trashwave"]),
+            3: SCTrack(3, "u3", "b", "3", "Electronic", ["jumpstyle"]),
+            4: SCTrack(4, "u4", "b", "4", "Electronic", ["jumpstyle"]),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 101],
+            3: [3, 4, 200],
+            4: [3, 4, 201],
+        }
+        crawl = CrawlResult(
+            {1: recs[0], 2: recs[1], 3: recs[2], 4: recs[3]},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn("trashwave", plan.playlists)
+        self.assertIn("jumpstyle", plan.playlists)
+        self.assertNotIn("electronic", plan.playlists)
+
 
 if __name__ == "__main__":
     unittest.main()

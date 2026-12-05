@@ -390,23 +390,41 @@ def _score_track_clusters(
     return scores
 
 
+_GENERIC_GENRES = frozenset(
+    {
+        "electronic",
+        "dance-and-edm",
+        "hip-hop-and-rap",
+        "pop",
+        "rock",
+        "alternative-rock",
+        "indie",
+        "world",
+        "religion-and-spirituality",
+        "folk-and-singer-songwriter",
+    }
+)
+
+
 def _add_meta_votes(votes: Counter[str], meta, weight: float) -> None:
     genre_tok = _normalize_token(meta.genre)
     if genre_tok is not None:
-        votes[genre_tok] += 3.0 * weight
+        g_mult = 0.35 if genre_tok in _GENERIC_GENRES else 2.5
+        votes[genre_tok] += g_mult * weight
     for tag in meta.tags:
         tag_tok = _normalize_token(tag)
         if tag_tok is not None:
-            votes[tag_tok] += weight
+            t_mult = 0.25 if tag_tok in _GENERIC_GENRES else 1.0
+            votes[tag_tok] += t_mult * weight
 
 
-def _name_cluster(
+def _collect_cluster_votes(
     cluster_cids: set[int],
     assigned_items: list[tuple[int | None, float]],
     station_sets: dict[int, set[int]],
     crawl: CrawlResult,
     confidence: float,
-) -> str:
+) -> Counter[str]:
     high_conf_threshold = max(confidence, 0.4)
     sampled_items = [item for item in assigned_items if item[0] is not None]
     high_items = [item for item in sampled_items if item[1] >= high_conf_threshold]
@@ -425,10 +443,48 @@ def _name_cluster(
                 meta = crawl.track_meta.get(tid)
                 if meta is not None:
                     _add_meta_votes(votes, meta, 1.0)
+    return votes
 
-    if not votes:
-        return "genre"
-    return min(votes.items(), key=lambda item: (-item[1], item[0]))[0]
+
+def _name_clusters(
+    surviving: set[int],
+    cluster_ids: list[set[int]],
+    assigned_meta_items: list[list[tuple[int | None, float]]],
+    station_sets: dict[int, set[int]],
+    crawl: CrawlResult,
+    confidence: float,
+) -> dict[int, str]:
+    votes_by_cluster = {
+        k: _collect_cluster_votes(
+            cluster_ids[k],
+            assigned_meta_items[k],
+            station_sets,
+            crawl,
+            confidence,
+        )
+        for k in surviving
+    }
+    doc_freq: Counter[str] = Counter()
+    for votes in votes_by_cluster.values():
+        if not votes:
+            continue
+        top = max(votes.values())
+        for tok, val in votes.items():
+            if val >= 0.1 * top:
+                doc_freq[tok] += 1
+
+    n_clusters = max(1, len(surviving))
+    names: dict[int, str] = {}
+    for k, votes in votes_by_cluster.items():
+        if not votes:
+            names[k] = "genre"
+            continue
+        scored = {
+            tok: val * (math.log((1.0 + n_clusters) / (1.0 + doc_freq[tok])) + 0.5)
+            for tok, val in votes.items()
+        }
+        names[k] = min(scored.items(), key=lambda item: (-item[1], item[0]))[0]
+    return names
 
 
 def build_playlists(
@@ -612,16 +668,14 @@ def build_playlists(
             for k in kept:
                 final_paths[k].append(rec.path)
 
-    raw_names = {
-        k: _name_cluster(
-            cluster_ids[k],
-            assigned_meta_items[k],
-            station_sets,
-            crawl,
-            confidence,
-        )
-        for k in surviving
-    }
+    raw_names = _name_clusters(
+        surviving,
+        cluster_ids,
+        assigned_meta_items,
+        station_sets,
+        crawl,
+        confidence,
+    )
 
     ordered_clusters = sorted(
         surviving,
