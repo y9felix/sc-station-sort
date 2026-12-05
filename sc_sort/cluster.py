@@ -547,6 +547,7 @@ def build_playlists(
     confidence: float = 0.25,
     artist_purity: float = 0.75,
     split_above: int = 3000,
+    graph_per_artist: int = 8,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
@@ -581,9 +582,30 @@ def build_playlists(
         records, crawl, station_sets
     )
 
-    sampled_ids = sorted(station_sets.keys())
-    sid_to_idx = {sid: idx for idx, sid in enumerate(sampled_ids)}
-    node_weights = [0.0] * len(sampled_ids)
+    all_sampled_ids = sorted(station_sets.keys())
+    if graph_per_artist > 0:
+        kept_by_artist: dict[str, list[int]] = {}
+        kept_ids: set[int] = set()
+        for norm_art, art_sids in artist_sampled_ids.items():
+            ordered_sids = sorted(art_sids)
+            if len(ordered_sids) <= graph_per_artist:
+                chosen = ordered_sids
+            else:
+                step = len(ordered_sids) / graph_per_artist
+                chosen = [ordered_sids[int(i * step)] for i in range(graph_per_artist)]
+            kept_by_artist[norm_art] = chosen
+            kept_ids.update(chosen)
+        assigned_to_artist = {sid for sids in artist_sampled_ids.values() for sid in sids}
+        for sid in all_sampled_ids:
+            if sid not in assigned_to_artist:
+                kept_ids.add(sid)
+        graph_ids = sorted(kept_ids)
+    else:
+        kept_by_artist = {k: list(v) for k, v in artist_sampled_ids.items()}
+        graph_ids = all_sampled_ids
+
+    sid_to_idx = {sid: idx for idx, sid in enumerate(graph_ids)}
+    node_weights = [0.0] * len(graph_ids)
 
     record_profiles: list[tuple[TrackRecord, set[int] | None, int | None]] = []
     for rec in records:
@@ -591,23 +613,33 @@ def build_playlists(
             record_profiles.append((rec, None, None))
             continue
         sc_id = record_sc_id.get(rec.path)
+        norm_art = _norm_artist(rec.artist)
         if sc_id is not None and sc_id in station_sets:
-            node_weights[sid_to_idx[sc_id]] += 1.0
+            if sc_id in sid_to_idx:
+                node_weights[sid_to_idx[sc_id]] += 1.0
+            else:
+                kept_art = kept_by_artist.get(norm_art, ())
+                if kept_art:
+                    share = 1.0 / len(kept_art)
+                    for ksid in kept_art:
+                        node_weights[sid_to_idx[ksid]] += share
             record_profiles.append((rec, station_sets[sc_id], sc_id))
             continue
-        norm_art = _norm_artist(rec.artist)
         art_sids = artist_sampled_ids.get(norm_art)
         if norm_art in consistent_norm and art_sids:
             union_set: set[int] = set()
-            share = 1.0 / len(art_sids)
+            kept_art = kept_by_artist.get(norm_art) or art_sids
+            share = 1.0 / len(kept_art)
             for sid in art_sids:
                 union_set |= station_sets[sid]
-                node_weights[sid_to_idx[sid]] += share
+            for ksid in kept_art:
+                if ksid in sid_to_idx:
+                    node_weights[sid_to_idx[ksid]] += share
             record_profiles.append((rec, union_set, None))
             continue
         record_profiles.append((rec, None, None))
 
-    adj, two_m = _build_idf_graph(sampled_ids, station_sets, idf)
+    adj, two_m = _build_idf_graph(graph_ids, station_sets, idf)
     selected = _select_clusters(
         adj,
         two_m,
@@ -630,7 +662,7 @@ def build_playlists(
             unsorted=_dedupe_paths([rec.path for rec in records]),
         )
 
-    cluster_ids = [{sampled_ids[idx] for idx in cluster} for cluster in selected]
+    cluster_ids = [{graph_ids[idx] for idx in cluster} for cluster in selected]
     clustered_sids = {sid for cids in cluster_ids for sid in cids}
     cluster_tf: list[Counter[int]] = []
     total_tf: Counter[int] = Counter()
