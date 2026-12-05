@@ -5,6 +5,9 @@ from pathlib import Path
 
 from sc_sort.cluster import (
     PlaylistPlan,
+    _build_idf_graph,
+    _build_tag_sets,
+    _louvain,
     _score_track_clusters,
     build_playlists,
     sanitize_genre_name,
@@ -569,6 +572,98 @@ class TestCluster(unittest.TestCase):
         self.assertEqual(len(plan.playlists["dnb"]), 4)
         self.assertEqual(len(plan.playlists["phonk"]), 2)
         self.assertEqual(plan.unsorted, [])
+
+    def test_tag_weighted_graph_splits_conflicting_genres(self):
+        recs = [
+            TrackRecord(Path("/m/a/1.mp3"), "a1", "1", "u1"),
+            TrackRecord(Path("/m/a/2.mp3"), "a2", "2", "u2"),
+            TrackRecord(Path("/m/b/3.mp3"), "b1", "3", "u3"),
+            TrackRecord(Path("/m/b/4.mp3"), "b2", "4", "u4"),
+            TrackRecord(Path("/m/u/5.mp3"), "u1", "5", "u5"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "a1", "1", "ambient", ["drone"]),
+            2: SCTrack(2, "u2", "a2", "2", "ambient", ["drone"]),
+            3: SCTrack(3, "u3", "b1", "3", "breakcore", ["glitch"]),
+            4: SCTrack(4, "u4", "b2", "4", "breakcore", ["glitch"]),
+            5: SCTrack(5, "u5", "u1", "5", "Electronic", []),
+        }
+        stations = {
+            1: [10, 11],
+            2: [10, 30, 31],
+            3: [20, 30, 31],
+            4: [20, 21],
+            5: [10, 40],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 6)},
+            stations,
+            meta,
+            set(),
+        )
+        sampled_4 = [1, 2, 3, 4]
+        station_sets_4 = {sid: set(stations[sid]) | {sid} for sid in sampled_4}
+        df_4 = Counter()
+        for tset in station_sets_4.values():
+            for tid in tset:
+                df_4[tid] += 1
+        idf_4 = {tid: math.log((len(station_sets_4) + 1.0) / count) for tid, count in df_4.items()}
+
+        tag_sets = _build_tag_sets(crawl, recs)
+        base_adj_4, _ = _build_idf_graph(sampled_4, station_sets_4, idf_4)
+        weighted_adj_4, _ = _build_idf_graph(sampled_4, station_sets_4, idf_4, tag_sets=tag_sets)
+
+        self.assertAlmostEqual(weighted_adj_4[0][1], base_adj_4[0][1] * 1.5)
+        self.assertAlmostEqual(weighted_adj_4[1][2], base_adj_4[1][2] * 0.25)
+
+        clusters = _louvain(weighted_adj_4, 4, 1.0)
+        cluster_sets = {frozenset(c) for c in clusters}
+        self.assertEqual(cluster_sets, {frozenset({0, 1}), frozenset({2, 3})})
+
+        sampled_5 = [1, 2, 3, 4, 5]
+        station_sets_5 = {sid: set(stations[sid]) | {sid} for sid in sampled_5}
+        df_5 = Counter()
+        for tset in station_sets_5.values():
+            for tid in tset:
+                df_5[tid] += 1
+        idf_5 = {tid: math.log((len(station_sets_5) + 1.0) / count) for tid, count in df_5.items()}
+        base_adj_5, _ = _build_idf_graph(sampled_5, station_sets_5, idf_5)
+        weighted_adj_5, _ = _build_idf_graph(sampled_5, station_sets_5, idf_5, tag_sets=tag_sets)
+        self.assertAlmostEqual(weighted_adj_5[0][4], base_adj_5[0][4])
+
+    def test_cluster_naming_excludes_artist_usernames(self):
+        recs = [
+            TrackRecord(Path(f"/m/x/{i}.mp3"), "XelisHurt", str(i), f"u{i}")
+            for i in range(1, 4)
+        ] + [
+            TrackRecord(Path(f"/m/y/{i}.mp3"), "OtherArtist", str(i), f"u{i}")
+            for i in range(4, 7)
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "XelisHurt", "1", "xelishurt", ["necrotrap"]),
+            2: SCTrack(2, "u2", "XelisHurt", "2", "xelishurt", ["necrotrap"]),
+            3: SCTrack(3, "u3", "XelisHurt", "3", "xelishurt", ["necrotrap"]),
+            4: SCTrack(4, "u4", "OtherArtist", "4", "phonk", []),
+            5: SCTrack(5, "u5", "OtherArtist", "5", "phonk", []),
+            6: SCTrack(6, "u6", "OtherArtist", "6", "phonk", []),
+        }
+        stations = {
+            1: [101, 102],
+            2: [101, 102],
+            3: [101, 102],
+            4: [201, 202],
+            5: [201, 202],
+            6: [201, 202],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 7)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn("necrotrap", plan.playlists)
+        self.assertNotIn("xelishurt", plan.playlists)
 
 
 if __name__ == "__main__":

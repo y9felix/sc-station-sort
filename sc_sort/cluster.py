@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sc_sort.crawler import CrawlResult
 from sc_sort.indexer import TrackRecord, normalize_sc_url
+from sc_sort.soundcloud import SCTrack
 
 
 @dataclass(slots=True)
@@ -100,10 +101,51 @@ def _build_record_mappings(
     return record_sc_id, artist_sampled_ids, consistent_norm
 
 
+def _build_excluded_artists(crawl: CrawlResult, records: list[TrackRecord]) -> set[str]:
+    excluded: set[str] = set()
+    for rec in records:
+        tok = _normalize_token(rec.artist)
+        if tok is not None:
+            excluded.add(tok)
+    for rec in crawl.local_by_id.values():
+        tok = _normalize_token(rec.artist)
+        if tok is not None:
+            excluded.add(tok)
+    for meta in crawl.track_meta.values():
+        tok = _normalize_token(meta.artist)
+        if tok is not None:
+            excluded.add(tok)
+    return excluded
+
+
+def _extract_specific_tags(track: SCTrack, excluded_artists: set[str]) -> set[str]:
+    result: set[str] = set()
+    for raw in (track.genre, *track.tags):
+        tok = _normalize_token(raw)
+        if (
+            tok is None
+            or tok.isdigit()
+            or tok in _UMBRELLA_TAGS
+            or tok in excluded_artists
+        ):
+            continue
+        result.add(tok)
+    return result
+
+
+def _build_tag_sets(crawl: CrawlResult, records: list[TrackRecord]) -> dict[int, set[str]]:
+    excluded_artists = _build_excluded_artists(crawl, records)
+    return {
+        sc_id: _extract_specific_tags(meta, excluded_artists)
+        for sc_id, meta in crawl.track_meta.items()
+    }
+
+
 def _build_idf_graph(
     sampled_ids: list[int],
     station_sets: dict[int, set[int]],
     idf: dict[int, float],
+    tag_sets: dict[int, set[str]] | None = None,
 ) -> tuple[list[dict[int, float]], float]:
     n = len(sampled_ids)
     adj: list[dict[int, float]] = [{} for _ in range(n)]
@@ -129,6 +171,26 @@ def _build_idf_graph(
                 if weight > 0.0:
                     adj[u][v] = adj[u].get(v, 0.0) + weight
                     adj[v][u] = adj[v].get(u, 0.0) + weight
+
+    if tag_sets is not None:
+        node_tags = [tag_sets.get(sid) for sid in sampled_ids]
+        for u, nbrs in enumerate(adj):
+            tu = node_tags[u]
+            if not tu:
+                continue
+            for v in nbrs:
+                if v <= u:
+                    continue
+                tv = node_tags[v]
+                if not tv:
+                    continue
+                inter = len(tu & tv)
+                if inter > 0:
+                    mult = 1.0 + 0.5 * (inter / len(tu | tv))
+                else:
+                    mult = 0.25
+                nbrs[v] *= mult
+                adj[v][u] *= mult
 
     two_m = sum(sum(nbrs.values()) for nbrs in adj)
     return adj, two_m
@@ -457,6 +519,23 @@ _GENERIC_GENRES = frozenset(
     }
 )
 
+_UMBRELLA_TAGS = _GENERIC_GENRES | frozenset(
+    {
+        "music",
+        "audio",
+        "underground",
+        "experimental",
+        "remix",
+        "bootleg",
+        "nightcore",
+        "10000",
+        "alternative",
+        "soundtrack",
+        "bass",
+        "edm",
+    }
+)
+
 
 def _add_meta_votes(votes: Counter[str], meta, weight: float) -> None:
     genre_tok = _normalize_token(meta.genre)
@@ -505,6 +584,7 @@ def _name_clusters(
     station_sets: dict[int, set[int]],
     crawl: CrawlResult,
     confidence: float,
+    excluded_artists: set[str] | None = None,
 ) -> dict[int, str]:
     votes_by_cluster = {
         k: _collect_cluster_votes(
@@ -516,6 +596,15 @@ def _name_clusters(
         )
         for k in surviving
     }
+    if excluded_artists:
+        filtered_votes: dict[int, Counter[str]] = {}
+        for k, votes in votes_by_cluster.items():
+            non_artist = Counter(
+                {tok: val for tok, val in votes.items() if tok not in excluded_artists}
+            )
+            filtered_votes[k] = non_artist if non_artist else votes
+        votes_by_cluster = filtered_votes
+
     doc_freq: Counter[str] = Counter()
     for votes in votes_by_cluster.values():
         if not votes:
@@ -639,7 +728,12 @@ def build_playlists(
             continue
         record_profiles.append((rec, None, None))
 
-    adj, two_m = _build_idf_graph(graph_ids, station_sets, idf)
+    excluded_artists = _build_excluded_artists(crawl, records)
+    tag_sets = {
+        sc_id: _extract_specific_tags(meta, excluded_artists)
+        for sc_id, meta in crawl.track_meta.items()
+    }
+    adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
     selected = _select_clusters(
         adj,
         two_m,
@@ -768,6 +862,7 @@ def build_playlists(
         station_sets,
         crawl,
         confidence,
+        excluded_artists=excluded_artists,
     )
 
     ordered_clusters = sorted(
