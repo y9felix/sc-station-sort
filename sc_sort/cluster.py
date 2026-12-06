@@ -480,7 +480,11 @@ def _split_oversized_clusters(
             and tag_sets is not None
             and _has_competing_genres(cluster, graph_ids, tag_sets)
         )
-        should_split = (weight > split_above or exp_weight > split_above or competing)
+        should_split = (
+            weight > max(60, split_above // 3)
+            or exp_weight > split_above
+            or competing
+        )
         if not should_split or len(cluster) < 2 * min_cluster_size:
             result.append(cluster)
             continue
@@ -883,7 +887,7 @@ def build_playlists(
     max_clusters: int = 0,
     confidence: float = 0.25,
     artist_purity: float = 0.75,
-    split_above: int = 3000,
+    split_above: int = 450,
     graph_per_artist: int = 8,
 ) -> PlaylistPlan:
     if not records:
@@ -1135,11 +1139,17 @@ def build_playlists(
                     for k in all_clusters
                 ]
                 hit_counts = [(k, cnt) for k, cnt in hit_counts if cnt >= 1]
+                t_rec = tag_sets.get(sc_id)
+                if hit_counts and t_rec:
+                    hit_counts = [
+                        (k, cnt)
+                        for k, cnt in hit_counts
+                        if not (cluster_core_tags.get(k) and t_rec.isdisjoint(cluster_core_tags[k]))
+                    ]
                 if hit_counts:
                     max_hits = max(cnt for _, cnt in hit_counts)
                     top_k = [k for k, cnt in hit_counts if cnt == max_hits]
                     if len(top_k) > 1:
-                        t_rec = tag_sets.get(sc_id)
                         if t_rec:
                             t_vec = _l2_normalize({t: 1.0 for t in t_rec})
                             best_tag_k = max(

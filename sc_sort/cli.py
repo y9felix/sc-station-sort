@@ -57,8 +57,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--split-above",
         type=int,
-        default=3000,
-        help="Sub-cluster any cluster larger than this many tracks, 0 to disable (default: 3000)",
+        default=450,
+        help="Sub-cluster any cluster larger than this many tracks, 0 to disable (default: 450)",
     )
     parser.add_argument(
         "--graph-per-artist",

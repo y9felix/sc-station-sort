@@ -992,6 +992,59 @@ class TestCluster(unittest.TestCase):
         self.assertNotIn(Path("/m/uni/10.mp3"), plan.unsorted)
         self.assertIn(Path("/m/uni/10.mp3"), plan.playlists["necrotrap"])
 
+    def test_split_oversized_tagless_community_by_seed_weight(self):
+        recs = [
+            TrackRecord(Path(f"/m/a{i // 10}/{i}.mp3"), f"a{i // 10}", f"t{i}", f"u{i}")
+            for i in range(1, 81)
+        ]
+        stations = {}
+        for i in range(1, 41):
+            st = list(range(1000, 1015))
+            if i == 1:
+                st.append(9999)
+            stations[i] = st
+        for i in range(41, 81):
+            st = list(range(2000, 2015))
+            if i == 41:
+                st.append(9999)
+            stations[i] = st
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 81)}, stations, {}, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=1,
+            max_clusters=0,
+            confidence=0.20,
+            split_above=120,
+            graph_per_artist=0,
+        )
+        self.assertGreaterEqual(len(plan.playlists), 2)
+
+    def test_single_hit_fallback_rejects_conflicting_core_tags(self):
+        recs = [
+            TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}")
+            for i in range(1, 6)
+        ] + [
+            TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}")
+            for i in range(6, 11)
+        ] + [
+            TrackRecord(Path("/m/c1/11.mp3"), "c1", "11", "u11"),
+        ]
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "breakcore", []) for i in range(1, 6)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "trance", []) for i in range(6, 11)},
+            11: SCTrack(11, "u11", "c1", "11", "necrotrap", []),
+        }
+        stations = {
+            1: [1, 2, 3, 4, 5, 11, 100, 101],
+            **{i: [1, 2, 3, 4, 5, 100, 101] for i in range(2, 6)},
+            **{i: [6, 7, 8, 9, 10, 200, 201] for i in range(6, 11)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 11)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.25)
+        self.assertIn(Path("/m/c1/11.mp3"), plan.unsorted)
+        self.assertNotIn(Path("/m/c1/11.mp3"), plan.playlists.get("breakcore", []))
+
 
 if __name__ == "__main__":
     unittest.main()
