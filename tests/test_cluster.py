@@ -851,14 +851,14 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/artA/3.mp3"), plan.unsorted)
         self.assertNotIn(Path("/m/artA/3.mp3"), plan.playlists["house"])
 
-    def test_artist_with_conflicting_sampled_tags_does_not_propagate_to_untagged(self):
+    def test_artist_with_consistent_stations_propagates_despite_meme_tag(self):
         recs = [
             TrackRecord(Path("/m/mixed/1.mp3"), "mixed", "1", "u1"),
             TrackRecord(Path("/m/mixed/2.mp3"), "mixed", "2", "u2"),
             TrackRecord(Path("/m/mixed/3.mp3"), "mixed", "3", "u3"),
             TrackRecord(Path("/m/mixed/4.mp3"), "mixed", "4", "u4"),
             TrackRecord(Path("/m/mixed/5.mp3"), "mixed", "5", "u5"),
-            TrackRecord(Path("/m/mixed/6.mp3"), "mixed", "6", None),
+            TrackRecord(Path("/m/mixed/6.mp3"), "mixed", "6", "u6"),
             TrackRecord(Path("/m/other/7.mp3"), "other", "7", "u7"),
             TrackRecord(Path("/m/other/8.mp3"), "other", "8", "u8"),
         ]
@@ -867,7 +867,7 @@ class TestCluster(unittest.TestCase):
             2: SCTrack(2, "u2", "mixed", "2", "jumpstyle", []),
             3: SCTrack(3, "u3", "mixed", "3", "jumpstyle", []),
             4: SCTrack(4, "u4", "mixed", "4", "jumpstyle", []),
-            5: SCTrack(5, "u5", "mixed", "5", "ambient", []),
+            5: SCTrack(5, "u5", "mixed", "5", "car-music", []),
             7: SCTrack(7, "u7", "other", "7", "techno", []),
             8: SCTrack(8, "u8", "other", "8", "techno", []),
         }
@@ -886,8 +886,8 @@ class TestCluster(unittest.TestCase):
             meta,
             set(),
         )
-        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.20, artist_purity=0.90)
-        self.assertIn(Path("/m/mixed/6.mp3"), plan.unsorted)
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.20, artist_purity=0.75)
+        self.assertIn(Path("/m/mixed/6.mp3"), plan.playlists["jumpstyle"])
 
     def test_split_above_triggers_on_competing_genres(self):
         from sc_sort.cluster import _split_oversized_clusters

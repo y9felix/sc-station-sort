@@ -878,7 +878,7 @@ def build_playlists(
     min_clusters: int = 5,
     max_clusters: int = 0,
     confidence: float = 0.25,
-    artist_purity: float = 0.90,
+    artist_purity: float = 0.75,
     split_above: int = 3000,
     graph_per_artist: int = 8,
 ) -> PlaylistPlan:
@@ -1060,8 +1060,6 @@ def build_playlists(
 
     inferred_artist_cluster: dict[str, int] = {}
     for norm_art, total_sampled in artist_sampled_counts.items():
-        if _artist_has_conflicting_tags(artist_sampled_ids.get(norm_art, ()), tag_sets):
-            continue
         min_sampled = 2 if norm_art in consistent_norm else 5
         if total_sampled < min_sampled:
             continue
