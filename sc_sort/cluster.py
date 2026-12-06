@@ -145,7 +145,6 @@ def _build_idf_graph(
     sampled_ids: list[int],
     station_sets: dict[int, set[int]],
     idf: dict[int, float],
-    tag_sets: dict[int, set[str]] | None = None,
 ) -> tuple[list[dict[int, float]], float]:
     n = len(sampled_ids)
     adj: list[dict[int, float]] = [{} for _ in range(n)]
@@ -171,26 +170,6 @@ def _build_idf_graph(
                 if weight > 0.0:
                     adj[u][v] = adj[u].get(v, 0.0) + weight
                     adj[v][u] = adj[v].get(u, 0.0) + weight
-
-    if tag_sets is not None:
-        node_tags = [tag_sets.get(sid) for sid in sampled_ids]
-        for u, nbrs in enumerate(adj):
-            tu = node_tags[u]
-            if not tu:
-                continue
-            for v in nbrs:
-                if v <= u:
-                    continue
-                tv = node_tags[v]
-                if not tv:
-                    continue
-                inter = len(tu & tv)
-                if inter > 0:
-                    mult = 1.0 + 0.5 * (inter / len(tu | tv))
-                else:
-                    mult = 0.05
-                nbrs[v] *= mult
-                adj[v][u] *= mult
 
     two_m = sum(sum(nbrs.values()) for nbrs in adj)
     return adj, two_m
@@ -763,9 +742,7 @@ def _merge_same_genre_clusters(
     cluster_ids: list[set[int]],
     station_sets: dict[int, set[int]],
     idf: dict[int, float],
-    tag_sets: dict[int, set[str]],
-    merge_threshold: float = 0.60,
-    primary_genre_sets: dict[int, set[str]] | None = None,
+    merge_threshold: float = 0.35,
 ) -> list[set[int]]:
     clusters = [set(c) for c in cluster_ids if c]
     if len(clusters) <= 1:
@@ -774,18 +751,9 @@ def _merge_same_genre_clusters(
     while len(clusters) > 1:
         n = len(clusters)
         station_vecs: list[dict[int, float]] = []
-        raw_tags: list[Counter[str]] = []
-        tag_df: Counter[str] = Counter()
-
         for cids in clusters:
             svec: dict[int, float] = {}
-            tcounts: Counter[str] = Counter()
             for sid in cids:
-                for tag in tag_sets.get(sid, ()):
-                    tcounts[tag] += 1
-                if primary_genre_sets is not None:
-                    for tag in primary_genre_sets.get(sid, ()):
-                        tcounts[tag] += 2
                 st = station_sets.get(sid)
                 if st is not None:
                     for tid in st:
@@ -793,62 +761,13 @@ def _merge_same_genre_clusters(
                         if w > 0.0:
                             svec[tid] = svec.get(tid, 0.0) + w
             station_vecs.append(_l2_normalize(svec))
-            raw_tags.append(tcounts)
-            for tag in tcounts:
-                tag_df[tag] += 1
-
-        tag_profiles: list[dict[str, float]] = []
-        top_tags: list[str | None] = []
-        for tcounts in raw_tags:
-            if not tcounts:
-                tag_profiles.append({})
-                top_tags.append(None)
-                continue
-            weighted = {
-                tag: cnt * (math.log((1.0 + n) / (1.0 + tag_df[tag])) + 0.5)
-                for tag, cnt in tcounts.items()
-            }
-            normed = _l2_normalize(weighted)
-            tag_profiles.append(normed)
-            top_tags.append(min(normed.items(), key=lambda item: (-item[1], item[0]))[0])
-
-        strongest_nbr: dict[int, tuple[int, float]] = {}
-        for u in range(n):
-            if tag_profiles[u]:
-                continue
-            best_v = -1
-            best_aff = 0.0
-            for v in range(n):
-                if v == u:
-                    continue
-                aff = _cosine_sim(station_vecs[u], station_vecs[v])
-                if aff > best_aff:
-                    best_aff = aff
-                    best_v = v
-            if best_v >= 0 and best_aff >= 0.15 and tag_profiles[best_v]:
-                strongest_nbr[u] = (best_v, best_aff)
 
         best_pair: tuple[int, int] | None = None
         best_pair_aff = 0.0
-
         for i in range(n):
             for j in range(i + 1, n):
                 aff = _cosine_sim(station_vecs[i], station_vecs[j])
-                if aff <= 0.0:
-                    continue
-                eligible = False
-                if tag_profiles[i] and tag_profiles[j]:
-                    if top_tags[i] == top_tags[j]:
-                        if aff >= 0.03:
-                            eligible = True
-                    elif aff >= 0.05 and _cosine_sim(tag_profiles[i], tag_profiles[j]) >= max(merge_threshold, 0.80):
-                        eligible = True
-                elif not tag_profiles[i] and strongest_nbr.get(i, (-1, 0.0))[0] == j:
-                    eligible = True
-                elif not tag_profiles[j] and strongest_nbr.get(j, (-1, 0.0))[0] == i:
-                    eligible = True
-
-                if eligible and aff > best_pair_aff:
+                if aff >= merge_threshold and aff > best_pair_aff:
                     best_pair_aff = aff
                     best_pair = (i, j)
 
@@ -1089,7 +1008,7 @@ def build_playlists(
         tok = _normalize_token(meta.genre)
         if tok and not tok.isdigit() and tok not in _UMBRELLA_TAGS and tok not in _GENERIC_GENRES and tok not in excluded_artists:
             primary_genre_sets[sc_id] = {tok}
-    adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
+    adj, two_m = _build_idf_graph(graph_ids, station_sets, idf)
     split_min_size = max(2, len(graph_ids) // 200)
     selected = _select_clusters(
         adj,
@@ -1121,8 +1040,6 @@ def build_playlists(
         cluster_ids,
         station_sets,
         idf,
-        tag_sets,
-        primary_genre_sets=primary_genre_sets,
     )
     clustered_sids = {sid for cids in cluster_ids for sid in cids}
     cluster_tf: list[Counter[int]] = []

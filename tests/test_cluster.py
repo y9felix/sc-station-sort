@@ -582,64 +582,6 @@ class TestCluster(unittest.TestCase):
         self.assertEqual(len(plan.playlists["phonk"]), 2)
         self.assertEqual(plan.unsorted, [])
 
-    def test_tag_weighted_graph_splits_conflicting_genres(self):
-        recs = [
-            TrackRecord(Path("/m/a/1.mp3"), "a1", "1", "u1"),
-            TrackRecord(Path("/m/a/2.mp3"), "a2", "2", "u2"),
-            TrackRecord(Path("/m/b/3.mp3"), "b1", "3", "u3"),
-            TrackRecord(Path("/m/b/4.mp3"), "b2", "4", "u4"),
-            TrackRecord(Path("/m/u/5.mp3"), "u1", "5", "u5"),
-        ]
-        meta = {
-            1: SCTrack(1, "u1", "a1", "1", "ambient", ["drone"]),
-            2: SCTrack(2, "u2", "a2", "2", "ambient", ["drone"]),
-            3: SCTrack(3, "u3", "b1", "3", "breakcore", ["glitch"]),
-            4: SCTrack(4, "u4", "b2", "4", "breakcore", ["glitch"]),
-            5: SCTrack(5, "u5", "u1", "5", "Electronic", []),
-        }
-        stations = {
-            1: [10, 11],
-            2: [10, 30, 31],
-            3: [20, 30, 31],
-            4: [20, 21],
-            5: [10, 40],
-        }
-        crawl = CrawlResult(
-            {i: recs[i - 1] for i in range(1, 6)},
-            stations,
-            meta,
-            set(),
-        )
-        sampled_4 = [1, 2, 3, 4]
-        station_sets_4 = {sid: set(stations[sid]) | {sid} for sid in sampled_4}
-        df_4 = Counter()
-        for tset in station_sets_4.values():
-            for tid in tset:
-                df_4[tid] += 1
-        idf_4 = {tid: math.log((len(station_sets_4) + 1.0) / count) for tid, count in df_4.items()}
-
-        tag_sets = _build_tag_sets(crawl, recs)
-        base_adj_4, _ = _build_idf_graph(sampled_4, station_sets_4, idf_4)
-        weighted_adj_4, _ = _build_idf_graph(sampled_4, station_sets_4, idf_4, tag_sets=tag_sets)
-
-        self.assertAlmostEqual(weighted_adj_4[0][1], base_adj_4[0][1] * 1.5)
-        self.assertAlmostEqual(weighted_adj_4[1][2], base_adj_4[1][2] * 0.05)
-
-        clusters = _louvain(weighted_adj_4, 4, 1.0)
-        cluster_sets = {frozenset(c) for c in clusters}
-        self.assertEqual(cluster_sets, {frozenset({0, 1}), frozenset({2, 3})})
-
-        sampled_5 = [1, 2, 3, 4, 5]
-        station_sets_5 = {sid: set(stations[sid]) | {sid} for sid in sampled_5}
-        df_5 = Counter()
-        for tset in station_sets_5.values():
-            for tid in tset:
-                df_5[tid] += 1
-        idf_5 = {tid: math.log((len(station_sets_5) + 1.0) / count) for tid, count in df_5.items()}
-        base_adj_5, _ = _build_idf_graph(sampled_5, station_sets_5, idf_5)
-        weighted_adj_5, _ = _build_idf_graph(sampled_5, station_sets_5, idf_5, tag_sets=tag_sets)
-        self.assertAlmostEqual(weighted_adj_5[0][4], base_adj_5[0][4])
-
     def test_cluster_naming_excludes_artist_usernames(self):
         recs = [
             TrackRecord(Path(f"/m/x/{i}.mp3"), "XelisHurt", str(i), f"u{i}")
@@ -679,23 +621,29 @@ class TestCluster(unittest.TestCase):
             TrackRecord(Path(f"/m/a/{i}.mp3"), f"a{i}", str(i), f"u{i}")
             for i in range(1, 7)
         ] + [
+            TrackRecord(Path(f"/m/b/{i}.mp3"), f"b{i}", str(i), f"u{i}")
+            for i in range(7, 13)
+        ] + [
             TrackRecord(Path("/m/u/99.mp3"), "u99", "99", "u99"),
         ]
         meta = {
             i: SCTrack(i, f"u{i}", f"a{i}", str(i), "Electronic", ["trashwave"])
             for i in range(1, 7)
         }
+        for i in range(7, 13):
+            meta[i] = SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"])
         meta[99] = SCTrack(99, "u99", "u99", "99", "Electronic", ["trashwave"])
         stations = {
-            1: [1, 2, 3, 101, 99, 500],
-            2: [1, 2, 3, 101],
-            3: [1, 2, 3, 101],
-            4: [4, 5, 6, 201, 99, 500],
-            5: [4, 5, 6, 201],
-            6: [4, 5, 6, 201],
+            1: [1, 2, 3, 101, 102, 103, 104, 105, 99, 500],
+            2: [1, 2, 3, 101, 102, 103, 104, 105],
+            3: [1, 2, 3, 101, 102, 103, 104, 105],
+            4: [4, 5, 6, 101, 102, 103, 104, 105, 99, 500],
+            5: [4, 5, 6, 101, 102, 103, 104, 105],
+            6: [4, 5, 6, 101, 102, 103, 104, 105],
+            **{i: list(range(7, 13)) + [201, 202, 203] for i in range(7, 13)},
         }
         crawl = CrawlResult(
-            {i: recs[i - 1] for i in range(1, 7)},
+            {i: recs[i - 1] for i in range(1, 13)},
             stations,
             meta,
             set(),
@@ -708,7 +656,7 @@ class TestCluster(unittest.TestCase):
             confidence=0.6,
             split_above=4,
         )
-        self.assertEqual(set(plan.playlists.keys()), {"trashwave"})
+        self.assertEqual(set(plan.playlists.keys()), {"trashwave", "breakcore"})
         self.assertIn(Path("/m/u/99.mp3"), plan.playlists["trashwave"])
         self.assertEqual(plan.unsorted, [])
 
@@ -1383,6 +1331,48 @@ class TestCluster(unittest.TestCase):
         self.assertNotIn("isotag", plan.playlists)
         self.assertEqual(set(plan.playlists.keys()), {"trashwave", "breakcore"})
         self.assertEqual(set(plan.unsorted), {Path("/m/iso/13.mp3"), Path("/m/iso/14.mp3")})
+
+    def test_disjoint_tags_do_not_split_shared_station(self):
+        recs = [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 9)]
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "joke-tag-a", ["joke-tag-a"]) for i in range(1, 5)},
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "joke-tag-b", ["joke-tag-b"]) for i in range(5, 9)},
+        }
+        shared = list(range(1, 9)) + [9001, 9002, 9003, 9004]
+        stations = {i: list(shared) for i in range(1, 9)}
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 9)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=1,
+            max_clusters=0,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertEqual(len(plan.playlists), 1)
+        all_paths = next(iter(plan.playlists.values()))
+        self.assertEqual(len(all_paths), 8)
+
+    def test_shared_tag_does_not_merge_distinct_stations(self):
+        recs = [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 13)]
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "necrotrap", ["necrotrap"]) for i in range(1, 13)},
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [5001, 5002, 5003] for i in range(1, 7)},
+            **{i: list(range(7, 13)) + [6001, 6002, 6003] for i in range(7, 13)},
+        }
+        stations[1].append(7)
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 13)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=2,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertEqual(len(plan.playlists), 2)
 
 
 if __name__ == "__main__":
