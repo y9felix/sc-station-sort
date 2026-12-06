@@ -985,20 +985,20 @@ def build_playlists(
         if tok and not tok.isdigit() and tok not in _UMBRELLA_TAGS and tok not in _GENERIC_GENRES and tok not in excluded_artists:
             primary_genre_sets[sc_id] = {tok}
     adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
-    min_seed_cluster_size = max(2, len(graph_ids) // 200)
+    split_min_size = max(2, len(graph_ids) // 200)
     selected = _select_clusters(
         adj,
         two_m,
         node_weights,
         min_clusters=min_clusters,
         max_clusters=max_clusters,
-        min_cluster_size=min_seed_cluster_size,
+        min_cluster_size=2,
     )
     selected = _split_oversized_clusters(
         selected,
         adj,
         node_weights,
-        min_cluster_size=min_seed_cluster_size,
+        min_cluster_size=split_min_size,
         split_above=split_above,
         graph_ids=graph_ids,
         tag_sets=primary_genre_sets,
@@ -1102,7 +1102,13 @@ def build_playlists(
         best_genre, best_genre_count = max(
             gc.items(), key=lambda item: (item[1], item[0])
         )
-        if best_genre_count >= min_sampled and best_genre_count / total_sampled >= artist_purity:
+        runner_up = max((cnt for g, cnt in gc.items() if g != best_genre), default=0)
+        share = best_genre_count / total_sampled
+        dominant = share >= artist_purity or (
+            share >= 0.55
+            and (runner_up == 0 or best_genre_count >= 2 * runner_up or runner_up == 1)
+        )
+        if best_genre_count >= min_sampled and dominant:
             genre_ks = [(cc[k], -k, k) for k in cc if raw_names[k] == best_genre]
             inferred_artist_cluster[norm_art] = max(genre_ks)[2]
 

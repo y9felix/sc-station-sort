@@ -1045,6 +1045,87 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/c1/11.mp3"), plan.unsorted)
         self.assertNotIn(Path("/m/c1/11.mp3"), plan.playlists.get("breakcore", []))
 
+    def test_isolated_two_track_clique_survives_in_large_library(self):
+        recs = [
+            TrackRecord(Path(f"/m/a{i // 5}/{i}.mp3"), f"a{i // 5}", str(i), f"u{i}")
+            for i in range(1, 601)
+        ]
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i // 5}", str(i), "breakcore", []) for i in range(1, 300)},
+            **{i: SCTrack(i, f"u{i}", f"a{i // 5}", str(i), "trance", []) for i in range(300, 599)},
+            599: SCTrack(599, "u599", "gabber1", "599", "gabber", []),
+            600: SCTrack(600, "u600", "gabber2", "600", "gabber", []),
+        }
+        stations = {
+            **{i: [1, 2, 3, 1000, 1001] for i in range(1, 300)},
+            **{i: [300, 301, 302, 2000, 2001] for i in range(300, 599)},
+            599: [599, 600, 9001],
+            600: [599, 600, 9001],
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 601)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=0,
+            confidence=0.20,
+            graph_per_artist=0,
+        )
+        self.assertIn("gabber", plan.playlists)
+        self.assertEqual(
+            set(plan.playlists["gabber"]),
+            {Path("/m/a119/599.mp3"), Path("/m/a120/600.mp3")},
+        )
+
+    def test_plurality_dominant_artist_propagates_while_flat_multigenre_blocked(self):
+        recs = (
+            [TrackRecord(Path(f"/m/split/{i}.mp3"), "split", str(i), f"us{i}") for i in range(1, 12)]
+            + [TrackRecord(Path(f"/m/flat/{i}.mp3"), "flat", str(i), f"uf{i}") for i in range(1, 14)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"ub{i}") for i in range(101, 105)]
+            + [TrackRecord(Path(f"/m/h{i}/{i}.mp3"), f"h{i}", str(i), f"uh{i}") for i in range(201, 205)]
+            + [TrackRecord(Path(f"/m/t{i}/{i}.mp3"), f"t{i}", str(i), f"ut{i}") for i in range(301, 305)]
+            + [TrackRecord(Path(f"/m/n{i}/{i}.mp3"), f"n{i}", str(i), f"un{i}") for i in range(401, 405)]
+        )
+        meta = {}
+        stations = {}
+        local_by_id = {}
+        for i in range(1, 11):
+            sid = 1000 + i
+            genre = "breakcore" if i <= 7 else "happy-hardcore"
+            meta[sid] = SCTrack(sid, f"us{i}", "split", str(i), genre, [])
+            stations[sid] = [101, 102, 10000] if i <= 7 else [201, 202, 20000]
+            local_by_id[sid] = recs[i - 1]
+        for i in range(1, 13):
+            sid = 2000 + i
+            idx = (i - 1) % 4
+            genre = ["breakcore", "happy-hardcore", "trance", "necrotrap"][idx]
+            seed = [101, 201, 301, 401][idx]
+            meta[sid] = SCTrack(sid, f"uf{i}", "flat", str(i), genre, [])
+            stations[sid] = [seed, seed + 1, (idx + 1) * 10000]
+            local_by_id[sid] = recs[11 + i - 1]
+        offset = 24
+        for base, genre in [(100, "breakcore"), (200, "happy-hardcore"), (300, "trance"), (400, "necrotrap")]:
+            for j in range(1, 5):
+                sid = base + j
+                rec = recs[offset]
+                offset += 1
+                meta[sid] = SCTrack(sid, rec.sc_url, rec.artist, rec.title, genre, [])
+                stations[sid] = [base + 1, base + 2, base + 3, base + 4, base * 100]
+                local_by_id[sid] = rec
+        crawl = CrawlResult(local_by_id, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=4,
+            max_clusters=8,
+            confidence=0.20,
+            artist_purity=0.75,
+            graph_per_artist=0,
+        )
+        self.assertIn(Path("/m/split/11.mp3"), plan.playlists["breakcore"])
+        self.assertNotIn(Path("/m/split/11.mp3"), plan.unsorted)
+        self.assertIn(Path("/m/flat/13.mp3"), plan.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()
