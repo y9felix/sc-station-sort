@@ -6,7 +6,6 @@ from pathlib import Path
 from sc_sort.cluster import (
     PlaylistPlan,
     _build_idf_graph,
-    _build_tag_sets,
     _louvain,
     _score_track_clusters,
     build_playlists,
@@ -1112,8 +1111,7 @@ class TestCluster(unittest.TestCase):
         }
         crawl = CrawlResult({i: recs[i - 1] for i in range(1, 9)}, stations, meta, set())
         plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
-        self.assertIn("dark-ambient", plan.playlists)
-        self.assertNotIn("darkambient", plan.playlists)
+        self.assertEqual(set(plan.playlists.keys()), {"darkambient", "breakcore"})
 
     def test_name_clusters_filters_artist_and_numeric_tokens(self):
         recs = (
@@ -1138,6 +1136,48 @@ class TestCluster(unittest.TestCase):
         plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
         self.assertIn("phonk", plan.playlists)
         self.assertNotIn("djtrippieflameboy", plan.playlists)
+        self.assertNotIn("10000", plan.playlists)
+
+    def test_crawled_low_score_track_not_resurrected_by_self_hit(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(7, 13)]
+            + [TrackRecord(Path("/m/c/13.mp3"), "c13", "13", "u13")]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", ["trashwave"]) for i in range(1, 7)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"]) for i in range(7, 13)},
+            13: SCTrack(13, "u13", "c13", "13", "trashwave", ["trashwave"]),
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [5001, 5002, 5003] for i in range(1, 7)},
+            **{i: list(range(7, 13)) + [6001, 6002, 6003] for i in range(7, 13)},
+            13: [1] + list(range(7001, 7025)),
+        }
+        stations[1].append(13)
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 14)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
+        self.assertIn(Path("/m/c/13.mp3"), plan.unsorted)
+
+    def test_stray_hyphen_does_not_rename_majority_tag_and_artist_only_cluster_inherits(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/only/{i}.mp3"), "SoloArtist", str(i), f"u{i}") for i in range(7, 11)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "house", ["house"]) for i in range(1, 6)},
+            6: SCTrack(6, "u6", "a6", "6", "h-ouse", ["h-ouse"]),
+            **{i: SCTrack(i, f"u{i}", "SoloArtist", str(i), "soloartist", ["10000"]) for i in range(7, 11)},
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [5001, 5002, 5003] for i in range(1, 7)},
+            **{i: list(range(7, 11)) + [1, 6001, 6002] for i in range(7, 11)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 11)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
+        self.assertIn("house", plan.playlists)
+        self.assertNotIn("h-ouse", plan.playlists)
+        self.assertNotIn("soloartist", plan.playlists)
         self.assertNotIn("10000", plan.playlists)
 
 

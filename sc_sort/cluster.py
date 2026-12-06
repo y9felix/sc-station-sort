@@ -665,43 +665,44 @@ def _name_clusters(
         sources_by_cluster[k] = sources
         meta_counts[k] = n_meta
 
-    if excluded_artists:
-        filtered_votes: dict[int, Counter[str]] = {}
-        for k, votes in votes_by_cluster.items():
-            clean = Counter(
-                {
-                    tok: val
-                    for tok, val in votes.items()
-                    if tok not in excluded_artists and not tok.isdigit()
-                }
-            )
-            filtered_votes[k] = clean if clean else votes
-        votes_by_cluster = filtered_votes
-    else:
-        filtered_votes = {}
-        for k, votes in votes_by_cluster.items():
-            clean = Counter({tok: val for tok, val in votes.items() if not tok.isdigit()})
-            filtered_votes[k] = clean if clean else votes
-        votes_by_cluster = filtered_votes
+    excl = excluded_artists or set()
+    filtered_votes: dict[int, Counter[str]] = {}
+    for k, votes in votes_by_cluster.items():
+        filtered_votes[k] = Counter(
+            {
+                tok: val
+                for tok, val in votes.items()
+                if tok not in excl and not tok.isdigit()
+            }
+        )
+    votes_by_cluster = filtered_votes
 
     hyphenated_totals: dict[str, Counter[str]] = {}
+    unhyphenated_totals: Counter[str] = Counter()
     for votes in votes_by_cluster.values():
         for tok, val in votes.items():
             if "-" in tok:
                 hyphenated_totals.setdefault(tok.replace("-", ""), Counter())[tok] += val
-    canonical_map = {
-        collapsed: min(counts.items(), key=lambda item: (-item[1], item[0]))[0]
-        for collapsed, counts in hyphenated_totals.items()
-    }
+            else:
+                unhyphenated_totals[tok] += val
+    canonical_map: dict[str, str] = {}
+    for collapsed, counts in hyphenated_totals.items():
+        best_h, best_h_val = min(counts.items(), key=lambda item: (-item[1], item[0]))
+        unhyph_val = unhyphenated_totals.get(collapsed, 0)
+        winner = best_h if best_h_val >= unhyph_val else collapsed
+        canonical_map[collapsed] = winner
+        for htok in counts:
+            canonical_map[htok] = winner
     if canonical_map:
         for k, votes in votes_by_cluster.items():
             merged_votes: Counter[str] = Counter()
             merged_sources: Counter[str] = Counter()
             src = sources_by_cluster[k]
             for tok, val in votes.items():
-                ctok = canonical_map.get(tok, tok) if "-" not in tok else tok
+                ctok = canonical_map.get(tok, tok)
                 merged_votes[ctok] += val
-                merged_sources[ctok] += src[tok]
+                if src[tok] > merged_sources[ctok]:
+                    merged_sources[ctok] = src[tok]
             votes_by_cluster[k] = merged_votes
             sources_by_cluster[k] = merged_sources
 
@@ -1057,15 +1058,13 @@ def build_playlists(
         max_clusters=max_clusters,
         min_cluster_size=2,
     )
-    if max_clusters == 0 or len(selected) < max_clusters or split_above > 0:
+    if max_clusters == 0 or split_above > 0:
         selected = _split_low_cohesion_clusters(
             selected,
             adj,
             node_weights,
             min_cluster_size=split_min_size,
             split_above=split_above,
-            graph_ids=graph_ids,
-            tag_sets=primary_genre_sets,
             expanded_weights=expanded_weights,
         )
 
@@ -1137,82 +1136,6 @@ def build_playlists(
         idf=idf,
     )
 
-    artist_sampled_counts: dict[str, int] = Counter()
-    artist_cluster_counts: dict[str, Counter[int]] = {}
-    artist_genre_counts: dict[str, Counter[str]] = {}
-    artist_cluster_scores: dict[str, Counter[int]] = {}
-    artist_genre_scores: dict[str, Counter[str]] = {}
-    for (rec, tset, exclude_sid), (_, qualifying), scores in zip(
-        record_profiles, record_clusters, record_scores
-    ):
-        if exclude_sid is None or not rec.sc_url:
-            continue
-        norm_art = _norm_artist(rec.artist)
-        artist_sampled_counts[norm_art] += 1
-        if scores:
-            cs = artist_cluster_scores.setdefault(norm_art, Counter())
-            gs = artist_genre_scores.setdefault(norm_art, Counter())
-            for k in all_clusters:
-                if scores[k] > 0.0:
-                    cs[k] += scores[k]
-                    gs[raw_names[k]] += scores[k]
-        kept_sampled = [k for k, _ in qualifying if k in all_clusters]
-        if kept_sampled:
-            cc = artist_cluster_counts.setdefault(norm_art, Counter())
-            gc = artist_genre_counts.setdefault(norm_art, Counter())
-            for k in kept_sampled:
-                cc[k] += 1
-            for gname in {raw_names[k] for k in kept_sampled}:
-                gc[gname] += 1
-
-    inferred_artist_cluster: dict[str, int] = {}
-    for norm_art, total_sampled in artist_sampled_counts.items():
-        min_sampled = 2 if norm_art in consistent_norm else 5
-        if total_sampled < min_sampled:
-            continue
-        cc = artist_cluster_counts.get(norm_art)
-        gc = artist_genre_counts.get(norm_art)
-        if cc and gc:
-            best_genre, best_genre_count = max(
-                gc.items(), key=lambda item: (item[1], item[0])
-            )
-            runner_up = max((cnt for g, cnt in gc.items() if g != best_genre), default=0)
-            share = best_genre_count / total_sampled
-            dominant = share >= artist_purity or (
-                share >= 0.55
-                and (runner_up == 0 or best_genre_count >= 2 * runner_up or runner_up == 1)
-            )
-            if best_genre_count >= min_sampled and dominant:
-                genre_ks = [(cc[k], -k, k) for k in cc if raw_names[k] == best_genre]
-                inferred_artist_cluster[norm_art] = max(genre_ks)[2]
-                continue
-        cs = artist_cluster_scores.get(norm_art)
-        gs = artist_genre_scores.get(norm_art)
-        total_score = sum(gs.values()) if gs else 0.0
-        if cs and gs and total_score > 0.0:
-            best_genre, best_score = max(
-                gs.items(), key=lambda item: (item[1], item[0])
-            )
-            runner_up_score = max((s for g, s in gs.items() if g != best_genre), default=0.0)
-            share = best_score / total_score
-            touching = sum(
-                1
-                for (r_i, _, _), s_vec in zip(record_profiles, record_scores)
-                if _norm_artist(r_i.artist) == norm_art
-                and s_vec
-                and any(s_vec[k] > 0.0 for k in all_clusters if raw_names[k] == best_genre)
-            )
-            if touching >= min_sampled and (
-                share >= artist_purity
-                or (
-                    share >= 0.55
-                    and (runner_up_score == 0.0 or best_score >= 2.0 * runner_up_score)
-                )
-            ):
-                genre_ks = [(cs[k], -k, k) for k in cs if raw_names[k] == best_genre]
-                if genre_ks:
-                    inferred_artist_cluster[norm_art] = max(genre_ks)[2]
-
     cluster_tag_profiles, _ = _build_surviving_tag_profiles(
         all_clusters, cluster_ids, station_sets, tag_sets
     )
@@ -1223,7 +1146,7 @@ def build_playlists(
         record_profiles, record_clusters, record_scores
     ):
         kept = [k for k, _ in qualifying if k in all_clusters]
-        if not kept and rec.sc_url:
+        if not kept and tset is None and rec.sc_url:
             sc_id = record_sc_id.get(rec.path)
             tot_hits = total_tf.get(sc_id, 0) if sc_id is not None else 0
             if sc_id is not None and tot_hits >= 2:
