@@ -1080,11 +1080,11 @@ def build_playlists(
             total_tf,
             clustered_sids,
         )
-        qualifying = [
-            (k, score)
-            for k, score in enumerate(scores)
-            if score > 0.0 and score >= confidence
-        ]
+        qualifying: list[tuple[int, float]] = []
+        if scores:
+            best_k = max(range(len(scores)), key=lambda k: (scores[k], -k))
+            if scores[best_k] > 0.0 and scores[best_k] >= confidence:
+                qualifying = [(best_k, scores[best_k])]
         record_clusters.append((rec, qualifying))
         record_scores.append(scores)
         for k, score in qualifying:
@@ -1179,7 +1179,7 @@ def build_playlists(
                 if genre_ks:
                     inferred_artist_cluster[norm_art] = max(genre_ks)[2]
 
-    cluster_tag_profiles, cluster_core_tags = _build_surviving_tag_profiles(
+    cluster_tag_profiles, _ = _build_surviving_tag_profiles(
         all_clusters, cluster_ids, station_sets, tag_sets
     )
 
@@ -1193,61 +1193,12 @@ def build_playlists(
             sc_id = record_sc_id.get(rec.path)
             tot_hits = total_tf.get(sc_id, 0) if sc_id is not None else 0
             if sc_id is not None and tot_hits >= 2:
-                kept = [
-                    k
-                    for k in all_clusters
-                    if cluster_tf[k].get(sc_id, 0) / tot_hits >= confidence
-                ]
-            if not kept:
-                kept = _assign_tier3(
-                    sc_id,
-                    _norm_artist(rec.artist),
+                best_k = max(
                     all_clusters,
-                    tag_sets,
-                    cluster_tag_profiles,
-                    cluster_core_tags,
-                    inferred_artist_cluster,
+                    key=lambda k: (cluster_tf[k].get(sc_id, 0) / tot_hits, -k),
                 )
-            if not kept and sc_id is not None and tot_hits >= 1:
-                hit_counts = [
-                    (k, cluster_tf[k].get(sc_id, 0) - (1 if sc_id in cluster_ids[k] else 0))
-                    for k in all_clusters
-                ]
-                hit_counts = [(k, cnt) for k, cnt in hit_counts if cnt >= 1]
-                t_rec = tag_sets.get(sc_id)
-                if hit_counts and t_rec:
-                    hit_counts = [
-                        (k, cnt)
-                        for k, cnt in hit_counts
-                        if not (cluster_core_tags.get(k) and t_rec.isdisjoint(cluster_core_tags[k]))
-                    ]
-                if hit_counts:
-                    max_hits = max(cnt for _, cnt in hit_counts)
-                    top_k = [k for k, cnt in hit_counts if cnt == max_hits]
-                    if len(top_k) > 1:
-                        if t_rec:
-                            t_vec = _l2_normalize({t: 1.0 for t in t_rec})
-                            best_tag_k = max(
-                                top_k,
-                                key=lambda k: (_cosine_sim(t_vec, cluster_tag_profiles.get(k, {})), -k),
-                            )
-                            if _cosine_sim(t_vec, cluster_tag_profiles.get(best_tag_k, {})) > 0.0:
-                                top_k = [best_tag_k]
-                    kept = top_k
-            if not kept and tset:
-                t_rec = tag_sets.get(sc_id) if sc_id is not None else None
-                scored_ks = [
-                    k
-                    for k in all_clusters
-                    if scores[k] >= 0.10
-                    and not (
-                        t_rec
-                        and cluster_core_tags.get(k)
-                        and t_rec.isdisjoint(cluster_core_tags[k])
-                    )
-                ]
-                if scored_ks:
-                    kept = [max(scored_ks, key=lambda k: (scores[k], -k))]
+                if cluster_tf[best_k].get(sc_id, 0) / tot_hits >= confidence:
+                    kept = [best_k]
         record_final.append((rec, kept))
         for k in kept:
             candidate_paths[k].append(rec.path)
@@ -1275,14 +1226,11 @@ def build_playlists(
         kept_surviving = [k for k in kept if k in surviving]
         if not kept_surviving and kept and tset and surviving and scores:
             best_k = max(
-                (k for k in surviving if scores[k] > 0.0),
+                (k for k in surviving if scores[k] >= confidence),
                 key=lambda k: (scores[k], -k),
                 default=None,
             )
-            if best_k is not None and (
-                scores[best_k] >= 0.05
-                or sum(cluster_tf[best_k].get(tid, 0) for tid in tset) >= 2
-            ):
+            if best_k is not None:
                 kept_surviving = [best_k]
         if not kept_surviving:
             unsorted.append(rec.path)
