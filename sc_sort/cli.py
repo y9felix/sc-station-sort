@@ -84,6 +84,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Crawl stations for remaining unsorted tracks with reverse-hit pruning",
     )
     parser.add_argument(
+        "--no-unsorted",
+        action="store_true",
+        help="Assign any remaining unsorted tracks to their nearest surviving playlist",
+    )
+    parser.add_argument(
         "--m3u8gen",
         type=Path,
         default=Path("~/.local/bin/m3u8gen"),
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         artist_purity=args.artist_purity,
         split_above=args.split_above,
         graph_per_artist=args.graph_per_artist,
+        no_unsorted=args.no_unsorted and not (args.crawl_unsorted and not args.offline),
     )
     if args.crawl_unsorted and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
@@ -132,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             artist_purity=args.artist_purity,
             split_above=args.split_above,
             graph_per_artist=args.graph_per_artist,
+            no_unsorted=args.no_unsorted,
         )
     try:
         counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)

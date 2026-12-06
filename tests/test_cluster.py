@@ -1193,6 +1193,40 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/solo/11.mp3"), plan.playlists["breakcore"])
         self.assertNotIn(Path("/m/solo/11.mp3"), plan.unsorted)
 
+    def test_no_unsorted_places_all_tracks_nearest_cluster(self):
+        recs = (
+            [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"ub{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/t{i}/{i}.mp3"), f"t{i}", str(i), f"ut{i}") for i in range(7, 12)]
+            + [
+                TrackRecord(Path("/m/b1/12.mp3"), "b1", "12", None),
+                TrackRecord(Path("/m/z/13.mp3"), "z", "13", "uz13"),
+                TrackRecord(Path("/m/z2/14.mp3"), "z2", "14", None),
+            ]
+        )
+        meta = {
+            **{i: SCTrack(i, f"ub{i}", f"b{i}", str(i), "breakcore", []) for i in range(1, 7)},
+            **{i: SCTrack(i, f"ut{i}", f"t{i}", str(i), "trance", []) for i in range(7, 12)},
+            13: SCTrack(13, "uz13", "z", "13", "trance", []),
+        }
+        stations = {
+            **{i: [1, 2, 3, 4, 5, 6, 1000] for i in range(1, 7)},
+            **{i: [7, 8, 9, 10, 11, 2000] for i in range(7, 12)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 12)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.25,
+            graph_per_artist=0,
+            no_unsorted=True,
+        )
+        self.assertEqual(plan.unsorted, [])
+        self.assertIn(Path("/m/b1/12.mp3"), plan.playlists["breakcore"])
+        self.assertIn(Path("/m/z/13.mp3"), plan.playlists["trance"])
+        self.assertIn(Path("/m/z2/14.mp3"), plan.playlists["breakcore"])
+
 
 if __name__ == "__main__":
     unittest.main()

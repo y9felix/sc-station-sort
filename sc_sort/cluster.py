@@ -880,6 +880,56 @@ def _assign_tier3(
     return []
 
 
+def _assign_remaining_unsorted(
+    unsorted_recs: list[tuple[TrackRecord, set[int] | None]],
+    surviving: set[int],
+    final_paths: dict[int, list[Path]],
+    record_sc_id: dict[Path, int],
+    idf: dict[int, float],
+    cluster_tf: list[Counter[int]],
+    tag_sets: dict[int, set[str]],
+    cluster_tag_profiles: dict[int, dict[str, float]],
+    record_final: list[tuple[TrackRecord, list[int]]],
+) -> None:
+    cluster_st_vecs = {
+        k: _l2_normalize(
+            {tid: cnt * idf.get(tid, 1.0) for tid, cnt in cluster_tf[k].items()}
+        )
+        for k in surviving
+    }
+    artist_placed: dict[str, Counter[int]] = {}
+    for rec, kept in record_final:
+        kept_surv = [k for k in kept if k in surviving]
+        if kept_surv:
+            ac = artist_placed.setdefault(_norm_artist(rec.artist), Counter())
+            for k in kept_surv:
+                ac[k] += 1
+
+    largest_k = max(surviving, key=lambda k: (len(_dedupe_paths(final_paths[k])), -k))
+    for rec, tset in unsorted_recs:
+        sc_id = record_sc_id.get(rec.path)
+        t_st = _l2_normalize({tid: idf.get(tid, 1.0) for tid in tset}) if tset else {}
+        t_rec = tag_sets.get(sc_id) if sc_id is not None else None
+        t_tag = _l2_normalize({t: 1.0 for t in t_rec}) if t_rec else {}
+        best_k: int | None = None
+        best_sim = 0.0
+        if t_st or t_tag:
+            for k in surviving:
+                sim = 0.7 * _cosine_sim(t_st, cluster_st_vecs[k]) + 0.3 * _cosine_sim(
+                    t_tag, cluster_tag_profiles.get(k, {})
+                )
+                if sim > best_sim or (sim == best_sim and sim > 0.0 and (best_k is None or k < best_k)):
+                    best_sim = sim
+                    best_k = k
+        if best_k is None:
+            ac = artist_placed.get(_norm_artist(rec.artist))
+            if ac:
+                best_k = max(ac, key=lambda k: (ac[k], -k))
+        if best_k is None:
+            best_k = largest_k
+        final_paths[best_k].append(rec.path)
+
+
 def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
@@ -889,6 +939,7 @@ def build_playlists(
     artist_purity: float = 0.75,
     split_above: int = 450,
     graph_per_artist: int = 8,
+    no_unsorted: bool = False,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
@@ -1230,14 +1281,30 @@ def build_playlists(
     }
 
     unsorted: list[Path] = []
+    unsorted_recs: list[tuple[TrackRecord, set[int] | None]] = []
     final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
-    for rec, kept in record_final:
+    for (rec, tset, _), (_, kept) in zip(record_profiles, record_final):
         kept_surviving = [k for k in kept if k in surviving]
         if not kept_surviving:
             unsorted.append(rec.path)
+            unsorted_recs.append((rec, tset))
         else:
             for k in kept_surviving:
                 final_paths[k].append(rec.path)
+
+    if no_unsorted and surviving and unsorted_recs:
+        _assign_remaining_unsorted(
+            unsorted_recs,
+            surviving,
+            final_paths,
+            record_sc_id,
+            idf,
+            cluster_tf,
+            tag_sets,
+            cluster_tag_profiles,
+            record_final,
+        )
+        unsorted = []
 
     ordered_clusters = sorted(
         surviving,
