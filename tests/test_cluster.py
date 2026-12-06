@@ -1374,6 +1374,44 @@ class TestCluster(unittest.TestCase):
         )
         self.assertEqual(len(plan.playlists), 2)
 
+    def test_large_dense_cluster_stays_unsplit(self):
+        n = 500
+        recs = [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, n + 1)]
+        meta = {i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", ["trashwave"]) for i in range(1, n + 1)}
+        shared = list(range(1, 31)) + [9001, 9002]
+        stations = {i: list(shared) for i in range(1, n + 1)}
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, n + 1)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=1,
+            max_clusters=0,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertEqual(len(plan.playlists), 1)
+        self.assertEqual(len(next(iter(plan.playlists.values()))), n)
+
+    def test_weakly_bridged_cluster_splits_on_cohesion(self):
+        adj = [{} for _ in range(30)]
+        for i in range(15):
+            for j in range(i + 1, 15):
+                adj[i][j] = adj[j][i] = 1.0
+        for i in range(15, 30):
+            for j in range(i + 1, 30):
+                adj[i][j] = adj[j][i] = 1.0
+        adj[0][15] = adj[15][0] = 0.05
+        from sc_sort.cluster import _split_low_cohesion_clusters
+        parts = _split_low_cohesion_clusters(
+            [list(range(30))],
+            adj,
+            [1.0] * 30,
+            min_cluster_size=2,
+            split_above=0,
+        )
+        self.assertEqual(len(parts), 2)
+        self.assertEqual({frozenset(p) for p in parts}, {frozenset(range(15)), frozenset(range(15, 30))})
+
 
 if __name__ == "__main__":
     unittest.main()

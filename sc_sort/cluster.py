@@ -432,39 +432,24 @@ def _artist_has_conflicting_tags(
     return False
 
 
-def _split_oversized_clusters(
+def _split_low_cohesion_clusters(
     clusters: list[list[int]],
     adj: list[dict[int, float]],
     node_weights: list[float],
     min_cluster_size: int,
-    split_above: int,
+    split_above: int = 0,
     depth: int = 0,
     graph_ids: list[int] | None = None,
     tag_sets: dict[int, set[str]] | None = None,
     expanded_weights: list[float] | None = None,
+    min_modularity: float = 0.25,
 ) -> list[list[int]]:
-    if split_above <= 0 or depth >= 4:
+    if depth >= 4:
         return clusters
 
     result: list[list[int]] = []
     for cluster in clusters:
-        weight = sum(node_weights[u] for u in cluster)
-        exp_weight = (
-            sum(expanded_weights[u] for u in cluster)
-            if expanded_weights is not None
-            else weight
-        )
-        competing = (
-            graph_ids is not None
-            and tag_sets is not None
-            and _has_competing_genres(cluster, graph_ids, tag_sets)
-        )
-        should_split = (
-            weight > max(60, split_above // 3)
-            or exp_weight > split_above
-            or competing
-        )
-        if not should_split or len(cluster) < 2 * min_cluster_size:
+        if len(cluster) < 2 * min_cluster_size:
             result.append(cluster)
             continue
 
@@ -475,33 +460,53 @@ def _split_oversized_clusters(
                 j = idx_map.get(v)
                 if j is not None:
                     sub_adj[i][j] = w
+        sub_two_m = sum(sum(nbrs.values()) for nbrs in sub_adj)
+        if sub_two_m <= 0.0:
+            result.append(cluster)
+            continue
         sub_weights = [node_weights[u] for u in cluster]
 
         split_parts: list[list[int]] | None = None
-        for gamma in (1.2, 1.5, 2.0, 3.0, 5.0):
-            raw = _louvain(sub_adj, len(cluster), gamma)
-            valid = _valid_clusters(raw, sub_weights, min_cluster_size)
-            if len(valid) >= 2:
-                split_parts = [[cluster[i] for i in part] for part in valid]
-                break
+        raw = _louvain(sub_adj, len(cluster), 1.0)
+        valid = _valid_clusters(raw, sub_weights, min_cluster_size)
+        if len(valid) >= 2 and _modularity(sub_adj, raw, sub_two_m) >= min_modularity:
+            split_parts = [[cluster[i] for i in part] for part in valid]
+        elif split_above > 0:
+            weight = sum(node_weights[u] for u in cluster)
+            exp_weight = (
+                sum(expanded_weights[u] for u in cluster)
+                if expanded_weights is not None
+                else weight
+            )
+            if weight > max(60, split_above // 3) or exp_weight > split_above:
+                for gamma in (1.2, 1.5, 2.0, 3.0, 5.0):
+                    raw = _louvain(sub_adj, len(cluster), gamma)
+                    valid = _valid_clusters(raw, sub_weights, min_cluster_size)
+                    if len(valid) >= 2:
+                        split_parts = [[cluster[i] for i in part] for part in valid]
+                        break
 
         if split_parts is None:
             result.append(cluster)
         else:
             result.extend(
-                _split_oversized_clusters(
+                _split_low_cohesion_clusters(
                     split_parts,
                     adj,
                     node_weights,
                     min_cluster_size,
-                    split_above,
+                    split_above=split_above,
                     depth=depth + 1,
                     graph_ids=graph_ids,
                     tag_sets=tag_sets,
                     expanded_weights=expanded_weights,
+                    min_modularity=min_modularity,
                 )
             )
     return result
+
+
+_split_oversized_clusters = _split_low_cohesion_clusters
 
 
 def _score_track_clusters(
@@ -910,7 +915,7 @@ def build_playlists(
     max_clusters: int = 0,
     confidence: float = 0.25,
     artist_purity: float = 0.75,
-    split_above: int = 450,
+    split_above: int = 0,
     graph_per_artist: int = 8,
     no_unsorted: bool = False,
 ) -> PlaylistPlan:
@@ -1018,16 +1023,17 @@ def build_playlists(
         max_clusters=max_clusters,
         min_cluster_size=2,
     )
-    selected = _split_oversized_clusters(
-        selected,
-        adj,
-        node_weights,
-        min_cluster_size=split_min_size,
-        split_above=split_above,
-        graph_ids=graph_ids,
-        tag_sets=primary_genre_sets,
-        expanded_weights=expanded_weights,
-    )
+    if max_clusters == 0 or len(selected) < max_clusters or split_above > 0:
+        selected = _split_low_cohesion_clusters(
+            selected,
+            adj,
+            node_weights,
+            min_cluster_size=split_min_size,
+            split_above=split_above,
+            graph_ids=graph_ids,
+            tag_sets=primary_genre_sets,
+            expanded_weights=expanded_weights,
+        )
 
     if not selected:
         return PlaylistPlan(
