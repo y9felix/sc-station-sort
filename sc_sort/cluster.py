@@ -1329,17 +1329,38 @@ def build_playlists(
         for k in kept:
             candidate_paths[k].append(rec.path)
 
+    cluster_artists: dict[int, set[str]] = {k: set() for k in all_clusters}
+    for (rec, _, _), (_, kept) in zip(record_profiles, record_final):
+        norm_art = _norm_artist(rec.artist)
+        for k in kept:
+            cluster_artists[k].add(norm_art)
+
+    prune_one_artist = sum(1 for c in all_clusters if len(cluster_artists[c]) >= 2) >= 2
     surviving = {
         k
         for k, paths in candidate_paths.items()
         if len(_dedupe_paths(paths)) >= 2
+        and (not prune_one_artist or len(cluster_artists[k]) >= 2 or len(_dedupe_paths(paths)) > 20)
     }
 
     unsorted: list[Path] = []
     unsorted_recs: list[tuple[TrackRecord, set[int] | None]] = []
     final_paths: dict[int, list[Path]] = {k: [] for k in surviving}
-    for (rec, tset, _), (_, kept) in zip(record_profiles, record_final):
+    for (rec, tset, _), (_, kept), scores in zip(
+        record_profiles, record_final, record_scores
+    ):
         kept_surviving = [k for k in kept if k in surviving]
+        if not kept_surviving and kept and tset and surviving and scores:
+            best_k = max(
+                (k for k in surviving if scores[k] > 0.0),
+                key=lambda k: (scores[k], -k),
+                default=None,
+            )
+            if best_k is not None and (
+                scores[best_k] >= 0.05
+                or sum(cluster_tf[best_k].get(tid, 0) for tid in tset) >= 2
+            ):
+                kept_surviving = [best_k]
         if not kept_surviving:
             unsorted.append(rec.path)
             unsorted_recs.append((rec, tset))
