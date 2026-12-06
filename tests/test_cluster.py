@@ -1091,6 +1091,55 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/u/20.mp3"), plan.playlists["trashwave"])
         self.assertIn(Path("/m/u/21.mp3"), plan.unsorted)
 
+    def test_name_clusters_normalizes_compound_variants(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 5)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(5, 9)]
+        )
+        meta = {
+            1: SCTrack(1, "u1", "a1", "1", "darkambient", ["darkambient"]),
+            2: SCTrack(2, "u2", "a2", "2", "darkambient", ["darkambient"]),
+            3: SCTrack(3, "u3", "a3", "3", "dark-ambient", ["dark-ambient"]),
+            4: SCTrack(4, "u4", "a4", "4", "drone", ["drone"]),
+            5: SCTrack(5, "u5", "b5", "5", "breakcore", ["breakcore"]),
+            6: SCTrack(6, "u6", "b6", "6", "breakcore", ["breakcore"]),
+            7: SCTrack(7, "u7", "b7", "7", "breakcore", ["breakcore"]),
+            8: SCTrack(8, "u8", "b8", "8", "breakcore", ["breakcore"]),
+        }
+        stations = {
+            **{i: [1, 2, 3, 4, 901, 902] for i in range(1, 5)},
+            **{i: [5, 6, 7, 8, 903, 904] for i in range(5, 9)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 9)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
+        self.assertIn("dark-ambient", plan.playlists)
+        self.assertNotIn("darkambient", plan.playlists)
+
+    def test_name_clusters_filters_artist_and_numeric_tokens(self):
+        recs = (
+            [TrackRecord(Path(f"/m/dj/{i}.mp3"), "DJ Trippie Flameboy", str(i), f"u{i}") for i in range(1, 5)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(5, 9)]
+        )
+        meta = {
+            1: SCTrack(1, "u1", "DJ Trippie Flameboy", "1", "10000", ["djtrippieflameboy", "phonk"]),
+            2: SCTrack(2, "u2", "DJ Trippie Flameboy", "2", "10000", ["djtrippieflameboy", "phonk"]),
+            3: SCTrack(3, "u3", "DJ Trippie Flameboy", "3", "10000", ["djtrippieflameboy", "phonk"]),
+            4: SCTrack(4, "u4", "DJ Trippie Flameboy", "4", "10000", ["djtrippieflameboy", "phonk"]),
+            5: SCTrack(5, "u5", "b5", "5", "breakcore", ["breakcore"]),
+            6: SCTrack(6, "u6", "b6", "6", "breakcore", ["breakcore"]),
+            7: SCTrack(7, "u7", "b7", "7", "breakcore", ["breakcore"]),
+            8: SCTrack(8, "u8", "b8", "8", "breakcore", ["breakcore"]),
+        }
+        stations = {
+            **{i: [1, 2, 3, 4, 901, 902] for i in range(1, 5)},
+            **{i: [5, 6, 7, 8, 903, 904] for i in range(5, 9)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 9)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25, graph_per_artist=0)
+        self.assertIn("phonk", plan.playlists)
+        self.assertNotIn("djtrippieflameboy", plan.playlists)
+        self.assertNotIn("10000", plan.playlists)
+
 
 if __name__ == "__main__":
     unittest.main()

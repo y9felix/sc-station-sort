@@ -107,14 +107,17 @@ def _build_excluded_artists(crawl: CrawlResult, records: list[TrackRecord]) -> s
         tok = _normalize_token(rec.artist)
         if tok is not None:
             excluded.add(tok)
+            excluded.add(tok.replace("-", ""))
     for rec in crawl.local_by_id.values():
         tok = _normalize_token(rec.artist)
         if tok is not None:
             excluded.add(tok)
+            excluded.add(tok.replace("-", ""))
     for meta in crawl.track_meta.values():
         tok = _normalize_token(meta.artist)
         if tok is not None:
             excluded.add(tok)
+            excluded.add(tok.replace("-", ""))
     return excluded
 
 
@@ -665,11 +668,42 @@ def _name_clusters(
     if excluded_artists:
         filtered_votes: dict[int, Counter[str]] = {}
         for k, votes in votes_by_cluster.items():
-            non_artist = Counter(
-                {tok: val for tok, val in votes.items() if tok not in excluded_artists}
+            clean = Counter(
+                {
+                    tok: val
+                    for tok, val in votes.items()
+                    if tok not in excluded_artists and not tok.isdigit()
+                }
             )
-            filtered_votes[k] = non_artist if non_artist else votes
+            filtered_votes[k] = clean if clean else votes
         votes_by_cluster = filtered_votes
+    else:
+        filtered_votes = {}
+        for k, votes in votes_by_cluster.items():
+            clean = Counter({tok: val for tok, val in votes.items() if not tok.isdigit()})
+            filtered_votes[k] = clean if clean else votes
+        votes_by_cluster = filtered_votes
+
+    hyphenated_totals: dict[str, Counter[str]] = {}
+    for votes in votes_by_cluster.values():
+        for tok, val in votes.items():
+            if "-" in tok:
+                hyphenated_totals.setdefault(tok.replace("-", ""), Counter())[tok] += val
+    canonical_map = {
+        collapsed: min(counts.items(), key=lambda item: (-item[1], item[0]))[0]
+        for collapsed, counts in hyphenated_totals.items()
+    }
+    if canonical_map:
+        for k, votes in votes_by_cluster.items():
+            merged_votes: Counter[str] = Counter()
+            merged_sources: Counter[str] = Counter()
+            src = sources_by_cluster[k]
+            for tok, val in votes.items():
+                ctok = canonical_map.get(tok, tok) if "-" not in tok else tok
+                merged_votes[ctok] += val
+                merged_sources[ctok] += src[tok]
+            votes_by_cluster[k] = merged_votes
+            sources_by_cluster[k] = merged_sources
 
     doc_freq: Counter[str] = Counter()
     for votes in votes_by_cluster.values():
