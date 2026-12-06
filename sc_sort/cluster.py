@@ -707,6 +707,7 @@ def _merge_same_genre_clusters(
     idf: dict[int, float],
     tag_sets: dict[int, set[str]],
     merge_threshold: float = 0.60,
+    primary_genre_sets: dict[int, set[str]] | None = None,
 ) -> list[set[int]]:
     clusters = [set(c) for c in cluster_ids if c]
     if len(clusters) <= 1:
@@ -722,14 +723,17 @@ def _merge_same_genre_clusters(
             svec: dict[int, float] = {}
             tcounts: Counter[str] = Counter()
             for sid in cids:
+                for tag in tag_sets.get(sid, ()):
+                    tcounts[tag] += 1
+                if primary_genre_sets is not None:
+                    for tag in primary_genre_sets.get(sid, ()):
+                        tcounts[tag] += 2
                 st = station_sets.get(sid)
-                tids = st if st else (sid,)
-                for tid in tids:
-                    w = idf.get(tid, 0.0)
-                    if w > 0.0 and st is not None:
-                        svec[tid] = svec.get(tid, 0.0) + w
-                    for tag in tag_sets.get(tid, ()):
-                        tcounts[tag] += 1
+                if st is not None:
+                    for tid in st:
+                        w = idf.get(tid, 0.0)
+                        if w > 0.0:
+                            svec[tid] = svec.get(tid, 0.0) + w
             station_vecs.append(_l2_normalize(svec))
             raw_tags.append(tcounts)
             for tag in tcounts:
@@ -777,7 +781,7 @@ def _merge_same_genre_clusters(
                 eligible = False
                 if tag_profiles[i] and tag_profiles[j]:
                     if top_tags[i] == top_tags[j]:
-                        if aff >= 0.002:
+                        if aff >= 0.03:
                             eligible = True
                     elif aff >= 0.05 and _cosine_sim(tag_profiles[i], tag_profiles[j]) >= max(merge_threshold, 0.80):
                         eligible = True
@@ -1004,7 +1008,13 @@ def build_playlists(
         )
 
     cluster_ids = [{graph_ids[idx] for idx in cluster} for cluster in selected]
-    cluster_ids = _merge_same_genre_clusters(cluster_ids, station_sets, idf, tag_sets)
+    cluster_ids = _merge_same_genre_clusters(
+        cluster_ids,
+        station_sets,
+        idf,
+        tag_sets,
+        primary_genre_sets=primary_genre_sets,
+    )
     clustered_sids = {sid for cids in cluster_ids for sid in cids}
     cluster_tf: list[Counter[int]] = []
     total_tf: Counter[int] = Counter()
