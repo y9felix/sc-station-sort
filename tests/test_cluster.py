@@ -1126,6 +1126,73 @@ class TestCluster(unittest.TestCase):
         self.assertNotIn(Path("/m/split/11.mp3"), plan.unsorted)
         self.assertIn(Path("/m/flat/13.mp3"), plan.unsorted)
 
+    def test_artist_idf_score_aggregation_places_boundary_artist(self):
+        recs = (
+            [TrackRecord(Path(f"/m/bnd/{i}.mp3"), "bnd", str(i), f"ubnd{i}") for i in range(1, 8)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"ub{i}") for i in range(101, 106)]
+            + [TrackRecord(Path(f"/m/t{i}/{i}.mp3"), f"t{i}", str(i), f"ut{i}") for i in range(201, 206)]
+        )
+        meta = {}
+        stations = {}
+        local_by_id = {}
+        for i in range(1, 7):
+            sid = 1000 + i
+            meta[sid] = SCTrack(sid, f"ubnd{i}", "bnd", str(i), "", [])
+            stations[sid] = [101, 102, 103, 9000 + i, 9100 + i, 9200 + i, 9300 + i, 9400 + i, 9500 + i, 9600 + i]
+            local_by_id[sid] = recs[i - 1]
+        for j in range(1, 6):
+            sid = 100 + j
+            rec = recs[6 + j]
+            meta[sid] = SCTrack(sid, rec.sc_url, rec.artist, rec.title, "breakcore", [])
+            stations[sid] = [101, 102, 103, 104, 105, 50000]
+            local_by_id[sid] = rec
+        for j in range(1, 6):
+            sid = 200 + j
+            rec = recs[11 + j]
+            meta[sid] = SCTrack(sid, rec.sc_url, rec.artist, rec.title, "trance", [])
+            stations[sid] = [201, 202, 203, 204, 205, 60000]
+            local_by_id[sid] = rec
+        crawl = CrawlResult(local_by_id, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.40,
+            artist_purity=0.75,
+            graph_per_artist=0,
+        )
+        self.assertIn(Path("/m/bnd/7.mp3"), plan.playlists["breakcore"])
+        self.assertNotIn(Path("/m/bnd/7.mp3"), plan.unsorted)
+
+    def test_station_idf_fallback_places_track_with_positive_cluster_score(self):
+        recs = (
+            [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"ub{i}") for i in range(1, 6)]
+            + [TrackRecord(Path(f"/m/t{i}/{i}.mp3"), f"t{i}", str(i), f"ut{i}") for i in range(6, 11)]
+            + [TrackRecord(Path("/m/solo/11.mp3"), "solo", "11", "us11")]
+        )
+        meta = {
+            **{i: SCTrack(i, f"ub{i}", f"b{i}", str(i), "breakcore", []) for i in range(1, 6)},
+            **{i: SCTrack(i, f"ut{i}", f"t{i}", str(i), "trance", []) for i in range(6, 11)},
+            11: SCTrack(11, "us11", "solo", "11", "", []),
+        }
+        stations = {
+            **{i: [1, 2, 3, 4, 5, 1000, 1001, 1002] for i in range(1, 6)},
+            **{i: [6, 7, 8, 9, 10, 2000] for i in range(6, 11)},
+            11: [1000, 1001, 1002, 9001, 9002, 9003],
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 12)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=4,
+            confidence=0.40,
+            graph_per_artist=0,
+        )
+        self.assertIn(Path("/m/solo/11.mp3"), plan.playlists["breakcore"])
+        self.assertNotIn(Path("/m/solo/11.mp3"), plan.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()

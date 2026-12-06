@@ -1035,10 +1035,12 @@ def build_playlists(
         [] for _ in cluster_ids
     ]
     record_clusters: list[tuple[TrackRecord, list[tuple[int, float]]]] = []
+    record_scores: list[list[float]] = []
 
     for rec, tset, exclude_sid in record_profiles:
         if tset is None:
             record_clusters.append((rec, []))
+            record_scores.append([])
             continue
         scores = _score_track_clusters(
             tset,
@@ -1056,6 +1058,7 @@ def build_playlists(
             if score > 0.0 and score >= confidence
         ]
         record_clusters.append((rec, qualifying))
+        record_scores.append(scores)
         for k, score in qualifying:
             assigned_paths[k].append(rec.path)
             assigned_meta_items[k].append((exclude_sid, score))
@@ -1074,13 +1077,22 @@ def build_playlists(
     artist_sampled_counts: dict[str, int] = Counter()
     artist_cluster_counts: dict[str, Counter[int]] = {}
     artist_genre_counts: dict[str, Counter[str]] = {}
-    for (rec, tset, exclude_sid), (_, qualifying) in zip(
-        record_profiles, record_clusters
+    artist_cluster_scores: dict[str, Counter[int]] = {}
+    artist_genre_scores: dict[str, Counter[str]] = {}
+    for (rec, tset, exclude_sid), (_, qualifying), scores in zip(
+        record_profiles, record_clusters, record_scores
     ):
         if exclude_sid is None or not rec.sc_url:
             continue
         norm_art = _norm_artist(rec.artist)
         artist_sampled_counts[norm_art] += 1
+        if scores:
+            cs = artist_cluster_scores.setdefault(norm_art, Counter())
+            gs = artist_genre_scores.setdefault(norm_art, Counter())
+            for k in all_clusters:
+                if scores[k] > 0.0:
+                    cs[k] += scores[k]
+                    gs[raw_names[k]] += scores[k]
         kept_sampled = [k for k, _ in qualifying if k in all_clusters]
         if kept_sampled:
             cc = artist_cluster_counts.setdefault(norm_art, Counter())
@@ -1097,20 +1109,46 @@ def build_playlists(
             continue
         cc = artist_cluster_counts.get(norm_art)
         gc = artist_genre_counts.get(norm_art)
-        if not cc or not gc:
-            continue
-        best_genre, best_genre_count = max(
-            gc.items(), key=lambda item: (item[1], item[0])
-        )
-        runner_up = max((cnt for g, cnt in gc.items() if g != best_genre), default=0)
-        share = best_genre_count / total_sampled
-        dominant = share >= artist_purity or (
-            share >= 0.55
-            and (runner_up == 0 or best_genre_count >= 2 * runner_up or runner_up == 1)
-        )
-        if best_genre_count >= min_sampled and dominant:
-            genre_ks = [(cc[k], -k, k) for k in cc if raw_names[k] == best_genre]
-            inferred_artist_cluster[norm_art] = max(genre_ks)[2]
+        if cc and gc:
+            best_genre, best_genre_count = max(
+                gc.items(), key=lambda item: (item[1], item[0])
+            )
+            runner_up = max((cnt for g, cnt in gc.items() if g != best_genre), default=0)
+            share = best_genre_count / total_sampled
+            dominant = share >= artist_purity or (
+                share >= 0.55
+                and (runner_up == 0 or best_genre_count >= 2 * runner_up or runner_up == 1)
+            )
+            if best_genre_count >= min_sampled and dominant:
+                genre_ks = [(cc[k], -k, k) for k in cc if raw_names[k] == best_genre]
+                inferred_artist_cluster[norm_art] = max(genre_ks)[2]
+                continue
+        cs = artist_cluster_scores.get(norm_art)
+        gs = artist_genre_scores.get(norm_art)
+        total_score = sum(gs.values()) if gs else 0.0
+        if cs and gs and total_score > 0.0:
+            best_genre, best_score = max(
+                gs.items(), key=lambda item: (item[1], item[0])
+            )
+            runner_up_score = max((s for g, s in gs.items() if g != best_genre), default=0.0)
+            share = best_score / total_score
+            touching = sum(
+                1
+                for (r_i, _, _), s_vec in zip(record_profiles, record_scores)
+                if _norm_artist(r_i.artist) == norm_art
+                and s_vec
+                and any(s_vec[k] > 0.0 for k in all_clusters if raw_names[k] == best_genre)
+            )
+            if touching >= min_sampled and (
+                share >= artist_purity
+                or (
+                    share >= 0.55
+                    and (runner_up_score == 0.0 or best_score >= 2.0 * runner_up_score)
+                )
+            ):
+                genre_ks = [(cs[k], -k, k) for k in cs if raw_names[k] == best_genre]
+                if genre_ks:
+                    inferred_artist_cluster[norm_art] = max(genre_ks)[2]
 
     cluster_tag_profiles, cluster_core_tags = _build_surviving_tag_profiles(
         all_clusters, cluster_ids, station_sets, tag_sets
@@ -1118,7 +1156,9 @@ def build_playlists(
 
     candidate_paths: dict[int, list[Path]] = {k: [] for k in all_clusters}
     record_final: list[tuple[TrackRecord, list[int]]] = []
-    for (rec, tset, _), (_, qualifying) in zip(record_profiles, record_clusters):
+    for (rec, tset, _), (_, qualifying), scores in zip(
+        record_profiles, record_clusters, record_scores
+    ):
         kept = [k for k, _ in qualifying if k in all_clusters]
         if not kept and rec.sc_url:
             sc_id = record_sc_id.get(rec.path)
@@ -1165,6 +1205,20 @@ def build_playlists(
                             if _cosine_sim(t_vec, cluster_tag_profiles.get(best_tag_k, {})) > 0.0:
                                 top_k = [best_tag_k]
                     kept = top_k
+            if not kept and tset:
+                t_rec = tag_sets.get(sc_id) if sc_id is not None else None
+                scored_ks = [
+                    k
+                    for k in all_clusters
+                    if scores[k] >= 0.10
+                    and not (
+                        t_rec
+                        and cluster_core_tags.get(k)
+                        and t_rec.isdisjoint(cluster_core_tags[k])
+                    )
+                ]
+                if scored_ks:
+                    kept = [max(scored_ks, key=lambda k: (scores[k], -k))]
         record_final.append((rec, kept))
         for k in kept:
             candidate_paths[k].append(rec.path)
