@@ -426,7 +426,7 @@ def _has_competing_genres(
             seed_tags.append(tset)
             for tag in tset:
                 counts[tag] += 1
-    frequent = [(tag, cnt) for tag, cnt in counts.most_common() if cnt >= 10]
+    frequent = [(tag, cnt) for tag, cnt in counts.most_common() if cnt >= 6]
     if len(frequent) < 2:
         return False
     top_tag, top_cnt = frequent[0]
@@ -464,7 +464,7 @@ def _split_oversized_clusters(
     tag_sets: dict[int, set[str]] | None = None,
     expanded_weights: list[float] | None = None,
 ) -> list[list[int]]:
-    if split_above <= 0 or depth >= 2:
+    if split_above <= 0 or depth >= 4:
         return clusters
 
     result: list[list[int]] = []
@@ -495,7 +495,7 @@ def _split_oversized_clusters(
         sub_weights = [node_weights[u] for u in cluster]
 
         split_parts: list[list[int]] | None = None
-        for gamma in (1.2, 1.5, 2.0, 3.0):
+        for gamma in (1.2, 1.5, 2.0, 3.0, 5.0):
             raw = _louvain(sub_adj, len(cluster), gamma)
             valid = _valid_clusters(raw, sub_weights, min_cluster_size)
             if len(valid) >= 2:
@@ -971,6 +971,11 @@ def build_playlists(
         sc_id: _extract_specific_tags(meta, excluded_artists)
         for sc_id, meta in crawl.track_meta.items()
     }
+    primary_genre_sets: dict[int, set[str]] = {}
+    for sc_id, meta in crawl.track_meta.items():
+        tok = _normalize_token(meta.genre)
+        if tok and not tok.isdigit() and tok not in _UMBRELLA_TAGS and tok not in _GENERIC_GENRES and tok not in excluded_artists:
+            primary_genre_sets[sc_id] = {tok}
     adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
     min_seed_cluster_size = min(min_cluster_size, max(2, len(graph_ids) // 200))
     selected = _select_clusters(
@@ -988,7 +993,7 @@ def build_playlists(
         min_cluster_size=min_seed_cluster_size,
         split_above=split_above,
         graph_ids=graph_ids,
-        tag_sets=tag_sets,
+        tag_sets=primary_genre_sets,
         expanded_weights=expanded_weights,
     )
 
