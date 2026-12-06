@@ -1057,9 +1057,19 @@ def build_playlists(
             assigned_meta_items[k].append((exclude_sid, score))
 
     all_clusters = set(range(len(cluster_ids)))
+    raw_names = _name_clusters(
+        all_clusters,
+        cluster_ids,
+        assigned_meta_items,
+        station_sets,
+        crawl,
+        confidence,
+        excluded_artists=excluded_artists,
+    )
 
     artist_sampled_counts: dict[str, int] = Counter()
     artist_cluster_counts: dict[str, Counter[int]] = {}
+    artist_genre_counts: dict[str, Counter[str]] = {}
     for (rec, tset, exclude_sid), (_, qualifying) in zip(
         record_profiles, record_clusters
     ):
@@ -1070,8 +1080,11 @@ def build_playlists(
         kept_sampled = [k for k, _ in qualifying if k in all_clusters]
         if kept_sampled:
             cc = artist_cluster_counts.setdefault(norm_art, Counter())
+            gc = artist_genre_counts.setdefault(norm_art, Counter())
             for k in kept_sampled:
                 cc[k] += 1
+            for gname in {raw_names[k] for k in kept_sampled}:
+                gc[gname] += 1
 
     inferred_artist_cluster: dict[str, int] = {}
     for norm_art, total_sampled in artist_sampled_counts.items():
@@ -1079,11 +1092,15 @@ def build_playlists(
         if total_sampled < min_sampled:
             continue
         cc = artist_cluster_counts.get(norm_art)
-        if not cc:
+        gc = artist_genre_counts.get(norm_art)
+        if not cc or not gc:
             continue
-        best_k, best_count = max(cc.items(), key=lambda item: (item[1], -item[0]))
-        if best_count >= min_sampled and best_count / total_sampled >= artist_purity:
-            inferred_artist_cluster[norm_art] = best_k
+        best_genre, best_genre_count = max(
+            gc.items(), key=lambda item: (item[1], item[0])
+        )
+        if best_genre_count >= min_sampled and best_genre_count / total_sampled >= artist_purity:
+            genre_ks = [(cc[k], -k, k) for k in cc if raw_names[k] == best_genre]
+            inferred_artist_cluster[norm_art] = max(genre_ks)[2]
 
     cluster_tag_profiles, cluster_core_tags = _build_surviving_tag_profiles(
         all_clusters, cluster_ids, station_sets, tag_sets
@@ -1151,16 +1168,6 @@ def build_playlists(
         else:
             for k in kept_surviving:
                 final_paths[k].append(rec.path)
-
-    raw_names = _name_clusters(
-        surviving,
-        cluster_ids,
-        assigned_meta_items,
-        station_sets,
-        crawl,
-        confidence,
-        excluded_artists=excluded_artists,
-    )
 
     ordered_clusters = sorted(
         surviving,

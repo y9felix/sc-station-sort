@@ -947,6 +947,51 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/c/5.mp3"), plan.playlists["dnb"])
         self.assertNotIn(Path("/m/c/5.mp3"), plan.unsorted)
 
+    def test_artist_purity_aggregates_across_same_base_genre_shards(self):
+        recs = [
+            TrackRecord(Path("/m/a/1.mp3"), "a", "1", "u1"),
+            TrackRecord(Path("/m/a/2.mp3"), "a", "2", "u2"),
+            TrackRecord(Path("/m/b/3.mp3"), "b", "3", "u3"),
+            TrackRecord(Path("/m/b/4.mp3"), "b", "4", "u4"),
+            TrackRecord(Path("/m/uni/5.mp3"), "uni", "5", "u5"),
+            TrackRecord(Path("/m/uni/6.mp3"), "uni", "6", "u6"),
+            TrackRecord(Path("/m/uni/7.mp3"), "uni", "7", "u7"),
+            TrackRecord(Path("/m/uni/8.mp3"), "uni", "8", "u8"),
+            TrackRecord(Path("/m/uni/9.mp3"), "uni", "9", "u9"),
+            TrackRecord(Path("/m/uni/10.mp3"), "uni", "10", "u10"),
+        ]
+        meta = {
+            1: SCTrack(1, "u1", "a", "1", "necrotrap", []),
+            2: SCTrack(2, "u2", "a", "2", "necrotrap", []),
+            3: SCTrack(3, "u3", "b", "3", "necrotrap", []),
+            4: SCTrack(4, "u4", "b", "4", "necrotrap", []),
+            5: SCTrack(5, "u5", "uni", "5", "necrotrap", []),
+            6: SCTrack(6, "u6", "uni", "6", "necrotrap", []),
+            7: SCTrack(7, "u7", "uni", "7", "necrotrap", []),
+            8: SCTrack(8, "u8", "uni", "8", "necrotrap", []),
+            9: SCTrack(9, "u9", "uni", "9", "necrotrap", []),
+        }
+        stations = {
+            1: [1, 2, 100],
+            2: [1, 2, 101],
+            3: [3, 4, 200],
+            4: [3, 4, 201],
+            5: [1, 2, 100],
+            6: [1, 2, 101],
+            7: [1, 2, 100],
+            8: [3, 4, 200],
+            9: [3, 4, 201],
+        }
+        crawl = CrawlResult(
+            {i: recs[i - 1] for i in range(1, 10)},
+            stations,
+            meta,
+            set(),
+        )
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=4, confidence=0.20, artist_purity=0.75)
+        self.assertNotIn(Path("/m/uni/10.mp3"), plan.unsorted)
+        self.assertIn(Path("/m/uni/10.mp3"), plan.playlists["necrotrap"])
+
 
 if __name__ == "__main__":
     unittest.main()
