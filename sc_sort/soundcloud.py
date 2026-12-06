@@ -280,7 +280,7 @@ class SoundCloudClient:
                     refreshed = True
                     cid = self._refresh_client_id()
                     continue
-                if exc.code == 429 or 500 <= exc.code < 600:
+                if exc.code in (403, 429) or 500 <= exc.code < 600:
                     if backoff_attempt < _MAX_RETRIES:
                         exc.close()
                         delay = _BASE_BACKOFF * (2**backoff_attempt)

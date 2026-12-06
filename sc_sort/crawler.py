@@ -1,6 +1,7 @@
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+import urllib.error
 
 from sc_sort.indexer import TrackRecord, normalize_sc_url
 from sc_sort.soundcloud import SCTrack, SoundCloudClient
@@ -304,7 +305,13 @@ def crawl_unsorted(
             if known_id in crawl.stations or reverse_hits[known_id] >= min_reverse_hits:
                 continue
 
-        sc_track = client.resolve_track(rec.sc_url or "")
+        try:
+            sc_track = client.resolve_track(rec.sc_url or "")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError):
+            continue
         if sc_track is None:
             continue
         crawl.local_by_id[sc_track.sc_id] = rec
@@ -314,7 +321,13 @@ def crawl_unsorted(
         if sc_track.sc_id in crawl.stations or reverse_hits[sc_track.sc_id] >= min_reverse_hits:
             continue
 
-        station_tracks = client.fetch_station(sc_track.sc_id)
+        try:
+            station_tracks = client.fetch_station(sc_track.sc_id)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError):
+            continue
         for st_track in station_tracks:
             crawl.track_meta[st_track.sc_id] = st_track
             if st_track.url:

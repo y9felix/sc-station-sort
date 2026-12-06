@@ -385,6 +385,29 @@ class TestCrawler(unittest.TestCase):
         self.assertNotIn("artA", res.consistent_artists)
         self.assertEqual(client.fetch_station.call_count, 4)
 
+    def test_crawl_unsorted_skips_persistent_http_error_and_continues(self):
+        import urllib.error
+        from sc_sort.crawler import crawl_unsorted
+
+        r1 = TrackRecord(Path("/m/a1/1.mp3"), "a1", "1", "https://soundcloud.com/a1/1")
+        r2 = TrackRecord(Path("/m/a2/2.mp3"), "a2", "2", "https://soundcloud.com/a2/2")
+        client = MagicMock()
+
+        def resolve_side_effect(url: str):
+            if url.endswith("/1"):
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return SCTrack(2, url, "a2", "2", "breakcore", [])
+
+        client.resolve_track.side_effect = resolve_side_effect
+        client.fetch_station.return_value = [
+            SCTrack(2, "https://soundcloud.com/a2/2", "a2", "2", "breakcore", []),
+            SCTrack(20, "https://soundcloud.com/x/20", "x", "20", "breakcore", []),
+        ]
+        crawl = CrawlResult({}, {}, {}, set())
+        res = crawl_unsorted([r1, r2], [r1.path, r2.path], crawl, client)
+        self.assertNotIn(1, res.stations)
+        self.assertIn(2, res.stations)
+
 
 if __name__ == "__main__":
     unittest.main()

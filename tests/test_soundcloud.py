@@ -360,6 +360,35 @@ class TestSoundCloudClient(unittest.TestCase):
                 ctx.exception.close()
                 mock_run.assert_not_called()
 
+    def test_request_json_retries_403_with_backoff_after_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            client = SoundCloudClient(db, offline=False, min_delay=0.0)
+            client._client_id = "stale"
+            attempts = {"count": 0}
+
+            def fake_get_json(url: str):
+                attempts["count"] += 1
+                if attempts["count"] <= 2:
+                    raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+                return {
+                    "id": 888,
+                    "permalink_url": "https://soundcloud.com/a/after403",
+                    "user": {"username": "a"},
+                    "title": "after403",
+                    "genre": "",
+                    "tag_list": "",
+                }
+
+            client._http_get_json = fake_get_json
+            client._discover_client_id = MagicMock(return_value="fresh")
+            with patch("sc_sort.soundcloud.time.sleep") as mock_sleep:
+                track = client.resolve_track("https://soundcloud.com/a/after403")
+            self.assertIsNotNone(track)
+            self.assertEqual(track.sc_id, 888)
+            self.assertEqual(attempts["count"], 3)
+            self.assertEqual(mock_sleep.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
