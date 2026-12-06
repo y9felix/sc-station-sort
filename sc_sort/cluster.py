@@ -598,16 +598,27 @@ _UMBRELLA_TAGS = _GENERIC_GENRES | frozenset(
 )
 
 
-def _add_meta_votes(votes: Counter[str], meta, weight: float) -> None:
+def _add_meta_votes(
+    votes: Counter[str],
+    meta,
+    weight: float,
+    sources: Counter[str] | None = None,
+) -> None:
+    seen: set[str] = set()
     genre_tok = _normalize_token(meta.genre)
     if genre_tok is not None:
         g_mult = 0.35 if genre_tok in _GENERIC_GENRES else 2.5
         votes[genre_tok] += g_mult * weight
+        seen.add(genre_tok)
     for tag in meta.tags:
         tag_tok = _normalize_token(tag)
         if tag_tok is not None:
             t_mult = 0.25 if tag_tok in _GENERIC_GENRES else 1.0
             votes[tag_tok] += t_mult * weight
+            seen.add(tag_tok)
+    if sources is not None:
+        for tok in seen:
+            sources[tok] += 1
 
 
 def _collect_cluster_votes(
@@ -616,7 +627,7 @@ def _collect_cluster_votes(
     station_sets: dict[int, set[int]],
     crawl: CrawlResult,
     confidence: float,
-) -> Counter[str]:
+) -> tuple[Counter[str], Counter[str], int]:
     high_conf_threshold = max(confidence, 0.4)
     sampled_items = [item for item in assigned_items if item[0] is not None]
     high_items = [item for item in sampled_items if item[1] >= high_conf_threshold]
@@ -624,18 +635,22 @@ def _collect_cluster_votes(
         high_items = sampled_items
 
     votes: Counter[str] = Counter()
+    sources: Counter[str] = Counter()
+    n_meta_items = 0
     for sc_id, score in high_items:
         meta = crawl.track_meta.get(sc_id)
         if meta is not None:
-            _add_meta_votes(votes, meta, score)
+            _add_meta_votes(votes, meta, score, sources)
+            n_meta_items += 1
 
     if not votes:
         for sid in cluster_cids:
             for tid in station_sets.get(sid, ()):
                 meta = crawl.track_meta.get(tid)
                 if meta is not None:
-                    _add_meta_votes(votes, meta, 1.0)
-    return votes
+                    _add_meta_votes(votes, meta, 1.0, sources)
+                    n_meta_items += 1
+    return votes, sources, n_meta_items
 
 
 def _name_clusters(
@@ -646,17 +661,23 @@ def _name_clusters(
     crawl: CrawlResult,
     confidence: float,
     excluded_artists: set[str] | None = None,
+    idf: dict[int, float] | None = None,
 ) -> dict[int, str]:
-    votes_by_cluster = {
-        k: _collect_cluster_votes(
+    votes_by_cluster: dict[int, Counter[str]] = {}
+    sources_by_cluster: dict[int, Counter[str]] = {}
+    meta_counts: dict[int, int] = {}
+    for k in surviving:
+        votes, sources, n_meta = _collect_cluster_votes(
             cluster_ids[k],
             assigned_meta_items[k],
             station_sets,
             crawl,
             confidence,
         )
-        for k in surviving
-    }
+        votes_by_cluster[k] = votes
+        sources_by_cluster[k] = sources
+        meta_counts[k] = n_meta
+
     if excluded_artists:
         filtered_votes: dict[int, Counter[str]] = {}
         for k, votes in votes_by_cluster.items():
@@ -677,15 +698,48 @@ def _name_clusters(
 
     n_clusters = max(1, len(surviving))
     names: dict[int, str] = {}
+    weak_clusters: list[int] = []
     for k, votes in votes_by_cluster.items():
         if not votes:
             names[k] = "genre"
+            weak_clusters.append(k)
             continue
+        sources = sources_by_cluster[k]
+        has_multi_source = any(sources[tok] >= 2 for tok in votes)
+        penalize_single = has_multi_source or meta_counts[k] >= 4
         scored = {
-            tok: val * (math.log((1.0 + n_clusters) / (1.0 + doc_freq[tok])) + 0.5)
+            tok: val
+            * (1.0 + 0.2 * math.log((1.0 + n_clusters) / (1.0 + doc_freq[tok])))
+            * (0.25 if (penalize_single and sources[tok] < 2) else 1.0)
             for tok, val in votes.items()
         }
-        names[k] = min(scored.items(), key=lambda item: (-item[1], item[0]))[0]
+        winner = min(scored.items(), key=lambda item: (-item[1], item[0]))[0]
+        names[k] = winner
+        if sources[winner] < 2 and len(cluster_ids[k]) >= 4:
+            weak_clusters.append(k)
+
+    if weak_clusters and idf is not None:
+        svecs: dict[int, dict[int, float]] = {}
+        for k in surviving:
+            svec: dict[int, float] = {}
+            for sid in cluster_ids[k]:
+                for tid in station_sets.get(sid, ()):
+                    w = idf.get(tid, 0.0)
+                    if w > 0.0:
+                        svec[tid] = svec.get(tid, 0.0) + w
+            svecs[k] = _l2_normalize(svec)
+        weak_set = set(weak_clusters)
+        strong_ks = [k for k in surviving if k not in weak_set and names[k] != "genre"]
+        for k in weak_clusters:
+            best_name: str | None = None
+            best_sim = 0.0
+            for v in strong_ks:
+                sim = _cosine_sim(svecs[k], svecs[v])
+                if sim > best_sim:
+                    best_sim = sim
+                    best_name = names[v]
+            if best_name is not None and best_sim >= 0.03:
+                names[k] = best_name
     return names
 
 
@@ -1123,6 +1177,7 @@ def build_playlists(
         crawl,
         confidence,
         excluded_artists=excluded_artists,
+        idf=idf,
     )
 
     artist_sampled_counts: dict[str, int] = Counter()

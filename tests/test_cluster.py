@@ -1227,6 +1227,102 @@ class TestCluster(unittest.TestCase):
         self.assertIn(Path("/m/z/13.mp3"), plan.playlists["trance"])
         self.assertIn(Path("/m/z2/14.mp3"), plan.playlists["breakcore"])
 
+    def test_single_stray_house_tag_does_not_beat_electronic_majority(self):
+        recs = (
+            [TrackRecord(Path(f"/m/ea{i}/{i}.mp3"), f"ea{i}", str(i), f"uea{i}") for i in range(1, 16)]
+            + [TrackRecord(Path(f"/m/eb{i}/{i}.mp3"), f"eb{i}", str(i), f"ueb{i}") for i in range(16, 21)]
+            + [TrackRecord(Path(f"/m/br{i}/{i}.mp3"), f"br{i}", str(i), f"ubr{i}") for i in range(21, 26)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"uea{i}", f"ea{i}", str(i), "Electronic", []) for i in range(1, 15)},
+            15: SCTrack(15, "uea15", "ea15", "15", "House", []),
+            **{i: SCTrack(i, f"ueb{i}", f"eb{i}", str(i), "Electronic", []) for i in range(16, 21)},
+            **{i: SCTrack(i, f"ubr{i}", f"br{i}", str(i), "breakcore", []) for i in range(21, 26)},
+        }
+        stations = {
+            **{i: list(range(1, 16)) + [5000 + i] for i in range(1, 16)},
+            **{i: list(range(16, 21)) + [6000 + i] for i in range(16, 21)},
+            **{i: list(range(21, 26)) + [7000 + i] for i in range(21, 26)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 26)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=3,
+            max_clusters=3,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertNotIn("house", plan.playlists)
+        self.assertIn("electronic", plan.playlists)
+
+    def test_raw_support_beats_unique_cluster_idf_boost(self):
+        recs = (
+            [TrackRecord(Path(f"/m/t1_{i}/{i}.mp3"), f"t1_{i}", str(i), f"u{i}") for i in range(1, 10)]
+            + [TrackRecord(Path(f"/m/t2_{i}/{i}.mp3"), f"t2_{i}", str(i), f"u{i}") for i in range(10, 16)]
+            + [TrackRecord(Path(f"/m/t3_{i}/{i}.mp3"), f"t3_{i}", str(i), f"u{i}") for i in range(16, 22)]
+            + [TrackRecord(Path(f"/m/t4_{i}/{i}.mp3"), f"t4_{i}", str(i), f"u{i}") for i in range(22, 28)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(28, 34)]
+        )
+        meta = {}
+        for i in range(1, 5):
+            meta[i] = SCTrack(i, f"u{i}", f"t1_{i}", str(i), "derealizationcore", ["trashwave"])
+        for i in range(5, 9):
+            meta[i] = SCTrack(i, f"u{i}", f"t1_{i}", str(i), "trashwave", [])
+        meta[9] = SCTrack(9, "u9", "t1_9", "9", "", ["trashwave"])
+        for i in range(10, 28):
+            meta[i] = SCTrack(i, f"u{i}", f"tx{i}", str(i), "trashwave", [])
+        for i in range(28, 34):
+            meta[i] = SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", [])
+        stations = {
+            **{i: list(range(1, 10)) + [5000 + k for k in range(10)] for i in range(1, 10)},
+            **{i: list(range(10, 16)) + [6000 + k for k in range(10)] for i in range(10, 16)},
+            **{i: list(range(16, 22)) + [7000 + k for k in range(10)] for i in range(16, 22)},
+            **{i: list(range(22, 28)) + [8000 + k for k in range(10)] for i in range(22, 28)},
+            **{i: list(range(28, 34)) + [9000 + k for k in range(10)] for i in range(28, 34)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 34)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=5,
+            max_clusters=5,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertNotIn("derealizationcore", plan.playlists)
+        self.assertIn("trashwave", plan.playlists)
+
+    def test_weakly_tagged_cluster_inherits_station_neighbor_genre(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/c{i}/{i}.mp3"), f"c{i}", str(i), f"u{i}") for i in range(7, 13)]
+            + [TrackRecord(Path(f"/m/d{i}/{i}.mp3"), f"d{i}", str(i), f"u{i}") for i in range(13, 19)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", []) for i in range(1, 7)},
+            7: SCTrack(7, "u7", "c7", "7", "6996", []),
+            **{i: SCTrack(i, f"u{i}", f"c{i}", str(i), "", []) for i in range(8, 13)},
+            **{i: SCTrack(i, f"u{i}", f"d{i}", str(i), "breakcore", []) for i in range(13, 19)},
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [1001, 1002, 1003, 5001, 5002, 5003, 5004] for i in range(1, 7)},
+            **{i: list(range(7, 13)) + [1001, 1002, 1003, 6001, 6002, 6003, 6004] for i in range(7, 13)},
+            **{i: list(range(13, 19)) + [7001, 7002, 7003, 7004] for i in range(13, 19)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 19)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=3,
+            max_clusters=3,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertNotIn("6996", plan.playlists)
+        self.assertIn("trashwave", plan.playlists)
+        self.assertIn("trashwave-2", plan.playlists)
+
 
 if __name__ == "__main__":
     unittest.main()
