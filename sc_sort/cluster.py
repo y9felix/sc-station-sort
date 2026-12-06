@@ -981,7 +981,7 @@ def build_playlists(
         if tok and not tok.isdigit() and tok not in _UMBRELLA_TAGS and tok not in _GENERIC_GENRES and tok not in excluded_artists:
             primary_genre_sets[sc_id] = {tok}
     adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, tag_sets=tag_sets)
-    min_seed_cluster_size = min(min_cluster_size, max(2, len(graph_ids) // 200))
+    min_seed_cluster_size = max(2, len(graph_ids) // 200)
     selected = _select_clusters(
         adj,
         two_m,
@@ -1139,7 +1139,7 @@ def build_playlists(
     surviving = {
         k
         for k, paths in candidate_paths.items()
-        if len(_dedupe_paths(paths)) >= min_cluster_size
+        if len(_dedupe_paths(paths)) >= 2
     }
 
     unsorted: list[Path] = []

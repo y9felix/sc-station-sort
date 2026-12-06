@@ -393,11 +393,8 @@ class TestCluster(unittest.TestCase):
         }
         crawl = CrawlResult(url_to_record, stations, meta, set())
         plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=5, confidence=0.25)
-        self.assertEqual(set(plan.playlists.keys()), {"dnb", "techno"})
-        self.assertEqual(
-            set(plan.unsorted),
-            {Path("/m/n/0.mp3"), Path("/m/n/1.mp3")},
-        )
+        self.assertEqual(set(plan.playlists.keys()), {"dnb", "techno", "noise"})
+        self.assertEqual(plan.unsorted, [])
 
     def test_post_cluster_artist_propagation_respects_purity(self):
         recs = [
