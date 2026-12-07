@@ -84,6 +84,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Crawl stations for remaining unsorted tracks with reverse-hit pruning",
     )
     parser.add_argument(
+        "--crawl-all",
+        action="store_true",
+        help="Crawl stations for every track in the library instead of sampling per artist",
+    )
+    parser.add_argument(
         "--no-unsorted",
         action="store_true",
         help="Assign any remaining unsorted tracks to their nearest surviving playlist",
@@ -115,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
 
     records = index_library(music_dir, cache_db=cache_db)
     client = SoundCloudClient(cache_db=cache_db, offline=args.offline)
-    crawl = crawl_library(records, client)
+    crawl = crawl_library(records, client, crawl_all=args.crawl_all)
     plan = build_playlists(
         records,
         crawl,
@@ -125,9 +130,9 @@ def main(argv: list[str] | None = None) -> int:
         artist_purity=args.artist_purity,
         split_above=args.split_above,
         graph_per_artist=args.graph_per_artist,
-        no_unsorted=args.no_unsorted and not (args.crawl_unsorted and not args.offline),
+        no_unsorted=args.no_unsorted and not (args.crawl_unsorted and not args.offline and not args.crawl_all),
     )
-    if args.crawl_unsorted and not args.offline and plan.unsorted:
+    if args.crawl_unsorted and not args.crawl_all and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
         plan = build_playlists(
             records,

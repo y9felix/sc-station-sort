@@ -408,6 +408,45 @@ class TestCrawler(unittest.TestCase):
         self.assertNotIn(1, res.stations)
         self.assertIn(2, res.stations)
 
+    def test_crawl_library_crawl_all_fetches_every_track_beyond_cap(self):
+        import urllib.error
+        from sc_sort.cli import _build_parser
+
+        args = _build_parser().parse_args(["--crawl-all"])
+        self.assertTrue(args.crawl_all)
+
+        records = [
+            TrackRecord(
+                Path(f"/m/artA/t{i}.mp3"),
+                "artA",
+                f"t{i}",
+                f"https://soundcloud.com/a/t{i}",
+            )
+            for i in range(12)
+        ]
+        client = MagicMock()
+
+        def resolve_side_effect(url: str):
+            idx = int(url.rsplit("/t", 1)[1])
+            if idx == 5:
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return SCTrack(idx, url, "artA", f"t{idx}", "trashwave", [])
+
+        client.resolve_track.side_effect = resolve_side_effect
+        client.fetch_station.return_value = [
+            SCTrack(100, "https://soundcloud.com/x/100", "x", "100", "trashwave", []),
+        ]
+        res = crawl_library(
+            records,
+            client,
+            initial_per_artist=2,
+            max_per_artist=8,
+            consistency_threshold=0.6,
+            crawl_all=True,
+        )
+        self.assertEqual(len(res.stations), 11)
+        self.assertEqual(client.fetch_station.call_count, 11)
+
 
 if __name__ == "__main__":
     unittest.main()

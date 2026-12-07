@@ -105,13 +105,25 @@ def _sample_tracks(
         for record in batch:
             if not record.sc_url:
                 continue
-            sc_track = client.resolve_track(record.sc_url)
+            try:
+                sc_track = client.resolve_track(record.sc_url)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                continue
+            except (urllib.error.URLError, TimeoutError, OSError):
+                continue
             if sc_track is None:
                 continue
             local_by_id.setdefault(sc_track.sc_id, record)
             track_meta[sc_track.sc_id] = sc_track
             if sc_track.sc_id not in stations:
-                station_tracks = client.fetch_station(sc_track.sc_id)
+                try:
+                    station_tracks = client.fetch_station(sc_track.sc_id)
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
+                except (urllib.error.URLError, TimeoutError, OSError):
+                    continue
                 for st_track in station_tracks:
                     track_meta[st_track.sc_id] = st_track
                 stations[sc_track.sc_id] = _dedupe_station_ids(station_tracks)
@@ -161,6 +173,7 @@ def crawl_library(
     initial_per_artist: int = 2,
     max_per_artist: int = 8,
     consistency_threshold: float = 0.6,
+    crawl_all: bool = False,
 ) -> CrawlResult:
     by_artist: dict[str, list[TrackRecord]] = {}
     local_artists: set[str] = set()
@@ -183,6 +196,19 @@ def crawl_library(
         remaining = list(artist_records)
         sampled_ids: list[int] = []
         sampled_id_set: set[int] = set()
+
+        if crawl_all:
+            _sample_tracks(
+                remaining,
+                len(remaining),
+                client,
+                sampled_ids,
+                sampled_id_set,
+                local_by_id,
+                stations,
+                track_meta,
+            )
+            continue
 
         _sample_tracks(
             remaining,
