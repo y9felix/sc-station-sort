@@ -943,6 +943,67 @@ def _assign_remaining_unsorted(
         final_paths[best_k].append(rec.path)
 
 
+def _fold_into_buckets(
+    surviving: set[int],
+    raw_names: dict[int, str],
+    cluster_ids: list[set[int]],
+    final_paths: dict[int, list[Path]],
+    unsorted: list[Path],
+    station_sets: dict[int, set[int]],
+    idf: dict[int, float],
+    buckets: list[str],
+    bucket_threshold: float,
+) -> PlaylistPlan:
+    bucket_names = list(dict.fromkeys(sanitize_genre_name(b) for b in buckets if b.strip()))
+    bucket_set = set(bucket_names)
+    bucket_paths: dict[str, list[Path]] = {b: [] for b in bucket_names}
+    bucket_sids: dict[str, set[int]] = {b: set() for b in bucket_names}
+    other_ks: list[int] = []
+
+    for k in surviving:
+        bname = raw_names[k]
+        if bname in bucket_set:
+            bucket_paths[bname].extend(final_paths[k])
+            bucket_sids[bname].update(cluster_ids[k])
+        else:
+            other_ks.append(k)
+
+    def _svec(sids: set[int]) -> dict[int, float]:
+        vec: dict[int, float] = {}
+        for sid in sids:
+            for tid in station_sets.get(sid, ()):
+                w = idf.get(tid, 0.0)
+                if w > 0.0:
+                    vec[tid] = vec.get(tid, 0.0) + w
+        return _l2_normalize(vec)
+
+    bucket_vecs = {b: _svec(sids) for b, sids in bucket_sids.items() if sids}
+    folded_unsorted = list(unsorted)
+    for k in other_ks:
+        cvec = _svec(cluster_ids[k])
+        best_b: str | None = None
+        best_sim = 0.0
+        for b, bvec in bucket_vecs.items():
+            sim = _cosine_sim(cvec, bvec)
+            if sim > best_sim:
+                best_sim = sim
+                best_b = b
+        if best_b is not None and best_sim >= bucket_threshold:
+            bucket_paths[best_b].extend(final_paths[k])
+        else:
+            folded_unsorted.extend(final_paths[k])
+
+    playlists = {
+        b: _dedupe_paths(paths)
+        for b, paths in bucket_paths.items()
+        if paths
+    }
+    return PlaylistPlan(
+        playlists=playlists,
+        unsorted=_dedupe_paths(folded_unsorted),
+    )
+
+
 def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
@@ -953,6 +1014,8 @@ def build_playlists(
     split_above: int = 0,
     graph_per_artist: int = 8,
     no_unsorted: bool = False,
+    buckets: list[str] | None = None,
+    bucket_threshold: float = 0.20,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
@@ -1209,6 +1272,19 @@ def build_playlists(
             record_final,
         )
         unsorted = []
+
+    if buckets:
+        return _fold_into_buckets(
+            surviving,
+            raw_names,
+            cluster_ids,
+            final_paths,
+            unsorted,
+            station_sets,
+            idf,
+            buckets,
+            bucket_threshold,
+        )
 
     ordered_clusters = sorted(
         surviving,

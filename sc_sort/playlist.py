@@ -45,7 +45,12 @@ def write_playlists(
     out_dir: Path,
     m3u8gen_bin: Path,
     dry_run: bool = False,
+    unsorted_name: str = "unsorted",
 ) -> dict[str, int]:
+    safe_unsorted = Path(unsorted_name).name
+    if not unsorted_name or unsorted_name in (".", "..") or safe_unsorted != unsorted_name:
+        raise ValueError(f"invalid unsorted playlist name: {unsorted_name!r}")
+
     entries: list[tuple[str, list[Path]]] = []
     for name, paths in plan.playlists.items():
         safe_name = Path(name).name
@@ -58,7 +63,7 @@ def write_playlists(
     if plan.unsorted:
         unsorted_paths = sorted(dict.fromkeys(plan.unsorted), key=str)
         if unsorted_paths:
-            entries.append(("unsorted", unsorted_paths))
+            entries.append((unsorted_name, unsorted_paths))
 
     counts: dict[str, int] = {}
     if dry_run:

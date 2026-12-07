@@ -1180,6 +1180,39 @@ class TestCluster(unittest.TestCase):
         self.assertNotIn("soloartist", plan.playlists)
         self.assertNotIn("10000", plan.playlists)
 
+    def test_buckets_fold_related_clusters_and_send_unrelated_to_unsorted(self):
+        recs = (
+            [TrackRecord(Path(f"/m/t{i}/{i}.mp3"), f"t{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/e{i}/{i}.mp3"), f"e{i}", str(i), f"u{i}") for i in range(7, 13)]
+            + [TrackRecord(Path(f"/m/c{i}/{i}.mp3"), f"c{i}", str(i), f"u{i}") for i in range(13, 19)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(19, 25)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"t{i}", str(i), "trashwave", ["trashwave"]) for i in range(1, 7)},
+            **{i: SCTrack(i, f"u{i}", f"e{i}", str(i), "experimental", ["experimental"]) for i in range(7, 13)},
+            **{i: SCTrack(i, f"u{i}", f"c{i}", str(i), "country", ["country"]) for i in range(13, 19)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"]) for i in range(19, 25)},
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [5001, 5002, 5003, 5004, 5005, 5006] for i in range(1, 7)},
+            **{i: list(range(7, 13)) + [5001, 5002, 5003, 5004, 5005, 5006] for i in range(7, 13)},
+            **{i: list(range(13, 19)) + [6001, 6002, 6003] for i in range(13, 19)},
+            **{i: list(range(19, 25)) + [7001, 7002, 7003] for i in range(19, 25)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 25)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=4,
+            max_clusters=4,
+            confidence=0.25,
+            graph_per_artist=0,
+            buckets=["trashwave", "breakcore"],
+        )
+        self.assertEqual(set(plan.playlists.keys()), {"trashwave", "breakcore"})
+        self.assertIn(Path("/m/e7/7.mp3"), plan.playlists["trashwave"])
+        self.assertIn(Path("/m/c13/13.mp3"), plan.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()

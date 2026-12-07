@@ -94,6 +94,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Assign any remaining unsorted tracks to their nearest surviving playlist",
     )
     parser.add_argument(
+        "--buckets",
+        type=str,
+        default="",
+        help="Comma-separated target playlist genres; folds related clusters and routes others to --unsorted-name",
+    )
+    parser.add_argument(
+        "--unsorted-name",
+        type=str,
+        default="unsorted",
+        help="Filename stem for the catch-all/unsorted playlist (default: unsorted)",
+    )
+    parser.add_argument(
         "--m3u8gen",
         type=Path,
         default=Path("~/.local/bin/m3u8gen"),
@@ -111,7 +123,8 @@ def main(argv: list[str] | None = None) -> int:
     cache_db = args.cache_db.expanduser()
     m3u8gen_bin = args.m3u8gen.expanduser()
 
-    if out_dir.resolve() == music_dir.resolve():
+    buckets = [b.strip() for b in args.buckets.split(",") if b.strip()] if args.buckets else None
+    if out_dir.resolve() == music_dir.resolve() and not buckets:
         print("error: --out-dir must differ from --music-dir", file=sys.stderr)
         return 1
     if not music_dir.is_dir():
@@ -131,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         split_above=args.split_above,
         graph_per_artist=args.graph_per_artist,
         no_unsorted=args.no_unsorted and not (args.crawl_unsorted and not args.offline and not args.crawl_all),
+        buckets=buckets,
     )
     if args.crawl_unsorted and not args.crawl_all and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
@@ -144,9 +158,16 @@ def main(argv: list[str] | None = None) -> int:
             split_above=args.split_above,
             graph_per_artist=args.graph_per_artist,
             no_unsorted=args.no_unsorted,
+            buckets=buckets,
         )
     try:
-        counts = write_playlists(plan, out_dir, m3u8gen_bin, dry_run=args.dry_run)
+        counts = write_playlists(
+            plan,
+            out_dir,
+            m3u8gen_bin,
+            dry_run=args.dry_run,
+            unsorted_name=args.unsorted_name,
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

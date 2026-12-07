@@ -317,6 +317,22 @@ class TestCli(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("--music-dir", result.stdout)
 
+    def test_write_playlists_uses_custom_unsorted_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "out"
+            m3u8gen = root / "m3u8gen"
+            m3u8gen.write_text("#!/bin/sh\ncat\n")
+            m3u8gen.chmod(0o755)
+            plan = PlaylistPlan(
+                playlists={"trashwave": [Path("/m/a.mp3")]},
+                unsorted=[Path("/m/b.mp3")],
+            )
+            counts = write_playlists(plan, out_dir, m3u8gen, unsorted_name="soundtrack")
+            self.assertEqual(counts, {"trashwave": 1, "soundtrack": 1})
+            self.assertTrue((out_dir / "soundtrack.m3u8").is_file())
+            self.assertFalse((out_dir / "unsorted.m3u8").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
