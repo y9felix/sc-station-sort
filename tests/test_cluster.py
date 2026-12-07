@@ -1225,8 +1225,8 @@ class TestCluster(unittest.TestCase):
             **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"]) for i in range(17, 29)},
         }
         stations = {
-            **{i: list(range(1, 13)) + [5001, 5002, 5003, 5004] for i in range(1, 13)},
-            **{i: list(range(13, 17)) + [5001, 5002, 5003, 6001, 6002] for i in range(13, 17)},
+            **{i: list(range(1, 13)) + [5001, 5002, 5003, 5004, 5005] for i in range(1, 13)},
+            **{i: list(range(13, 17)) + [5001, 5002, 5003, 5004, 5005, 6001] for i in range(13, 17)},
             **{i: list(range(17, 29)) + [7001, 7002, 7003] for i in range(17, 29)},
         }
         crawl = CrawlResult({i: recs[i - 1] for i in range(1, 29)}, stations, meta, set())
@@ -1265,6 +1265,44 @@ class TestCluster(unittest.TestCase):
         )
         self.assertIn("raregenre", plan.playlists)
         self.assertIn("trashwave", plan.playlists)
+
+    def test_unsorted_recovers_self_consistent_micro_cluster(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 11)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(11, 21)]
+            + [TrackRecord(Path(f"/m/m{i}/{i}.mp3"), f"m{i}", str(i), f"u{i}") for i in range(21, 25)]
+            + [
+                TrackRecord(Path("/m/dead/25.mp3"), "dead", "25", ""),
+                TrackRecord(Path("/m/iso/26.mp3"), "iso", "26", "u26"),
+            ]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", ["trashwave"]) for i in range(1, 11)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"]) for i in range(11, 21)},
+            **{i: SCTrack(i, f"u{i}", f"m{i}", str(i), "microgenre", ["microgenre"]) for i in range(21, 25)},
+            26: SCTrack(26, "u26", "iso", "26", "oneoff", ["oneoff"]),
+        }
+        stations = {
+            **{i: list(range(1, 11)) + [5001, 5002, 5003] for i in range(1, 11)},
+            **{i: list(range(11, 21)) + [6001, 6002, 6003] for i in range(11, 21)},
+            **{i: list(range(21, 25)) + [7001, 7002, 7003] for i in range(21, 25)},
+            26: [26, 8001, 8002],
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 27) if i != 25}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=2,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertIn("microgenre", plan.playlists)
+        self.assertEqual(len(plan.playlists["microgenre"]), 4)
+        self.assertEqual(
+            set(plan.unsorted),
+            {Path("/m/dead/25.mp3"), Path("/m/iso/26.mp3")},
+        )
 
 
 if __name__ == "__main__":

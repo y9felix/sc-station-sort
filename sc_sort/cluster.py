@@ -777,7 +777,7 @@ def _name_clusters(
                 if sim > best_sim:
                     best_sim = sim
                     best_name = names[v]
-            if best_name is not None and best_sim >= 0.15:
+            if best_name is not None and best_sim >= 0.08:
                 names[k] = best_name
     return names
 
@@ -1022,6 +1022,141 @@ def _fold_into_buckets(
         playlists=playlists,
         unsorted=_dedupe_paths(folded_unsorted),
     )
+
+
+def _recover_unsorted_clusters(
+    unsorted_recs: list[tuple[TrackRecord, set[int] | None]],
+    record_sc_id: dict[Path, int],
+    station_sets: dict[int, set[int]],
+    idf: dict[int, float],
+    crawl: CrawlResult,
+    confidence: float,
+    excluded_artists: set[str],
+    main_cluster_ids: list[set[int]],
+    main_names: dict[int, str],
+    main_surviving: set[int],
+) -> tuple[list[tuple[str, set[int], list[Path]]], list[Path]]:
+    with_stations: list[tuple[TrackRecord, int]] = []
+    still_unsorted: list[Path] = []
+    for rec, tset in unsorted_recs:
+        sc_id = record_sc_id.get(rec.path)
+        if tset is not None and sc_id is not None and sc_id in station_sets:
+            with_stations.append((rec, sc_id))
+        else:
+            still_unsorted.append(rec.path)
+
+    if len(with_stations) < 3:
+        return [], [rec.path for rec, _ in unsorted_recs]
+
+    sid_to_recs: dict[int, list[TrackRecord]] = {}
+    for rec, sc_id in with_stations:
+        sid_to_recs.setdefault(sc_id, []).append(rec)
+
+    sub_sids = sorted(sid_to_recs.keys())
+    if len(sub_sids) < 3:
+        return [], [rec.path for rec, _ in unsorted_recs]
+
+    sub_adj, _ = _build_idf_graph(sub_sids, station_sets, idf)
+    raw_comms = _louvain(sub_adj, len(sub_sids), 1.0)
+    cand_cids: list[set[int]] = []
+    for comm in raw_comms:
+        cids = {sub_sids[i] for i in comm}
+        n_tracks = sum(len(sid_to_recs[sid]) for sid in cids)
+        if n_tracks >= 3:
+            cand_cids.append(cids)
+
+    if not cand_cids:
+        return [], [rec.path for rec, _ in unsorted_recs]
+
+    clustered_sids = {sid for cids in cand_cids for sid in cids}
+    cluster_tf: list[Counter[int]] = []
+    total_tf: Counter[int] = Counter()
+    for cids in cand_cids:
+        ctf: Counter[int] = Counter()
+        for sid in cids:
+            for tid in station_sets[sid]:
+                ctf[tid] += 1
+                total_tf[tid] += 1
+        cluster_tf.append(ctf)
+
+    kept_cids: list[set[int]] = []
+    kept_paths: list[list[Path]] = []
+    kept_meta: list[list[tuple[int | None, float]]] = []
+    kept_artists: list[set[str]] = []
+    assigned_paths: set[Path] = set()
+
+    for k, cids in enumerate(cand_cids):
+        members: list[Path] = []
+        meta_items: list[tuple[int | None, float]] = []
+        arts: set[str] = set()
+        valid_sids: set[int] = set()
+        for sid in cids:
+            for rec in sid_to_recs[sid]:
+                scores = _score_track_clusters(
+                    station_sets[sid],
+                    sid,
+                    station_sets,
+                    idf,
+                    cand_cids,
+                    cluster_tf,
+                    total_tf,
+                    clustered_sids,
+                )
+                if scores[k] >= confidence:
+                    members.append(rec.path)
+                    meta_items.append((sid, scores[k]))
+                    norm_art = _norm_artist(rec.artist)
+                    if norm_art:
+                        arts.add(norm_art)
+                    valid_sids.add(sid)
+        if len(members) >= 3:
+            kept_cids.append(valid_sids)
+            kept_paths.append(members)
+            kept_meta.append(meta_items)
+            kept_artists.append(arts)
+            assigned_paths.update(members)
+
+    for rec, _ in with_stations:
+        if rec.path not in assigned_paths:
+            still_unsorted.append(rec.path)
+
+    if not kept_cids:
+        return [], _dedupe_paths(still_unsorted)
+
+    combined_cids = list(kept_cids)
+    combined_meta = list(kept_meta)
+    combined_artists: dict[int, set[str]] = {i: kept_artists[i] for i in range(len(kept_cids))}
+    main_offset = len(kept_cids)
+    main_idx_map: dict[int, int] = {}
+    for mk in sorted(main_surviving):
+        idx = len(combined_cids)
+        main_idx_map[idx] = mk
+        combined_cids.append(main_cluster_ids[mk])
+        combined_meta.append([(sid, 1.0) for sid in main_cluster_ids[mk]])
+        combined_artists[idx] = {
+            _norm_artist(crawl.local_by_id[sid].artist)
+            for sid in main_cluster_ids[mk]
+            if sid in crawl.local_by_id and _norm_artist(crawl.local_by_id[sid].artist)
+        }
+
+    names = _name_clusters(
+        set(range(len(combined_cids))),
+        combined_cids,
+        combined_meta,
+        station_sets,
+        crawl,
+        confidence,
+        excluded_artists=excluded_artists,
+        idf=idf,
+        cluster_artists=combined_artists,
+    )
+    for idx, mk in main_idx_map.items():
+        names[idx] = main_names[mk]
+
+    recovered: list[tuple[str, set[int], list[Path]]] = []
+    for i in range(len(kept_cids)):
+        recovered.append((names[i], kept_cids[i], kept_paths[i]))
+    return recovered, _dedupe_paths(still_unsorted)
 
 
 def build_playlists(
@@ -1301,6 +1436,26 @@ def build_playlists(
             record_final,
         )
         unsorted = []
+
+    if not no_unsorted and unsorted_recs:
+        recovered, unsorted = _recover_unsorted_clusters(
+            unsorted_recs,
+            record_sc_id,
+            station_sets,
+            idf,
+            crawl,
+            confidence,
+            excluded_artists,
+            cluster_ids,
+            raw_names,
+            surviving,
+        )
+        for name, cids, paths in recovered:
+            new_k = len(cluster_ids)
+            cluster_ids.append(cids)
+            raw_names[new_k] = name
+            final_paths[new_k] = paths
+            surviving.add(new_k)
 
     if buckets:
         return _fold_into_buckets(
