@@ -145,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         graph_per_artist=args.graph_per_artist,
         no_unsorted=args.no_unsorted and not (args.crawl_unsorted and not args.offline and not args.crawl_all),
         buckets=buckets,
+        cache_db=cache_db,
     )
     if args.crawl_unsorted and not args.crawl_all and not args.offline and plan.unsorted:
         crawl = crawl_unsorted(records, plan.unsorted, crawl, client)
@@ -159,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
             graph_per_artist=args.graph_per_artist,
             no_unsorted=args.no_unsorted,
             buckets=buckets,
+            cache_db=cache_db,
         )
     try:
         counts = write_playlists(

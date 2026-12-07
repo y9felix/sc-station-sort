@@ -1304,6 +1304,43 @@ class TestCluster(unittest.TestCase):
             {Path("/m/dead/25.mp3"), Path("/m/iso/26.mp3")},
         )
 
+    def test_build_playlists_uses_plan_cache_and_invalidates_on_track_change(self):
+        import tempfile
+        from unittest.mock import patch
+
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(7, 13)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", ["trashwave"]) for i in range(1, 7)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", ["breakcore"]) for i in range(7, 13)},
+        }
+        stations = {
+            **{i: list(range(1, 7)) + [5001, 5002, 5003] for i in range(1, 7)},
+            **{i: list(range(7, 13)) + [6001, 6002, 6003] for i in range(7, 13)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 13)}, stations, meta, set())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            p1 = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, cache_db=db)
+            with patch("sc_sort.cluster._select_clusters", side_effect=AssertionError("should not recluster")):
+                p2 = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, cache_db=db)
+                p3 = build_playlists(
+                    recs,
+                    crawl,
+                    min_clusters=2,
+                    max_clusters=2,
+                    buckets=["trashwave"],
+                    cache_db=db,
+                )
+            self.assertEqual(p1.playlists, p2.playlists)
+            self.assertEqual(set(p3.playlists.keys()), {"trashwave"})
+
+            recs_changed = recs + [TrackRecord(Path("/m/c/13.mp3"), "c", "13", "u13")]
+            p4 = build_playlists(recs_changed, crawl, min_clusters=2, max_clusters=2, cache_db=db)
+            self.assertIn(Path("/m/c/13.mp3"), p4.unsorted)
+
 
 if __name__ == "__main__":
     unittest.main()

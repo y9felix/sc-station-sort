@@ -1,5 +1,8 @@
+import hashlib
+import json
 import math
 import re
+import sqlite3
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -1159,6 +1162,111 @@ def _recover_unsorted_clusters(
     return recovered, _dedupe_paths(still_unsorted)
 
 
+def _plan_cache_key(
+    records: list[TrackRecord],
+    station_sets: dict[int, set[int]],
+    min_clusters: int,
+    max_clusters: int,
+    confidence: float,
+    split_above: int,
+    graph_per_artist: int,
+    no_unsorted: bool,
+) -> str:
+    h = hashlib.sha256()
+    h.update(
+        json.dumps(
+            [
+                "v1",
+                min_clusters,
+                max_clusters,
+                confidence,
+                split_above,
+                graph_per_artist,
+                no_unsorted,
+            ]
+        ).encode()
+    )
+    for rec in sorted(records, key=lambda r: str(r.path)):
+        h.update(str(rec.path).encode("utf-8", "surrogateescape"))
+        h.update(b"\0")
+        h.update((rec.sc_url or "").encode("utf-8", "surrogateescape"))
+        h.update(b"\n")
+    for sid in sorted(station_sets):
+        h.update(f"{sid}:".encode())
+        h.update(",".join(str(t) for t in sorted(station_sets[sid])).encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _load_cached_base(
+    cache_db: Path,
+    key: str,
+) -> tuple[set[int], dict[int, str], list[set[int]], dict[int, list[Path]], list[Path]] | None:
+    if not cache_db.is_file():
+        return None
+    conn = sqlite3.connect(cache_db)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS plan_cache ("
+            "cache_key TEXT PRIMARY KEY, "
+            "payload_json TEXT NOT NULL)"
+        )
+        row = conn.execute(
+            "SELECT payload_json FROM plan_cache WHERE cache_key = ?",
+            (key,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    data = json.loads(row[0])
+    surviving = set(data["surviving"])
+    raw_names = {int(k): v for k, v in data["raw_names"].items()}
+    cluster_ids = [set(c) for c in data["cluster_ids"]]
+    final_paths = {int(k): [Path(p) for p in paths] for k, paths in data["final_paths"].items()}
+    unsorted = [Path(p) for p in data["unsorted"]]
+    return surviving, raw_names, cluster_ids, final_paths, unsorted
+
+
+def _save_cached_base(
+    cache_db: Path,
+    key: str,
+    surviving: set[int],
+    raw_names: dict[int, str],
+    cluster_ids: list[set[int]],
+    final_paths: dict[int, list[Path]],
+    unsorted: list[Path],
+) -> None:
+    cache_db.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "surviving": sorted(surviving),
+            "raw_names": {str(k): v for k, v in raw_names.items() if k in surviving},
+            "cluster_ids": [sorted(c) for c in cluster_ids],
+            "final_paths": {
+                str(k): [str(p) for p in final_paths[k]]
+                for k in surviving
+            },
+            "unsorted": [str(p) for p in unsorted],
+        }
+    )
+    conn = sqlite3.connect(cache_db)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS plan_cache ("
+            "cache_key TEXT PRIMARY KEY, "
+            "payload_json TEXT NOT NULL)"
+        )
+        conn.execute("DELETE FROM plan_cache WHERE cache_key != ?", (key,))
+        conn.execute(
+            "INSERT OR REPLACE INTO plan_cache (cache_key, payload_json) VALUES (?, ?)",
+            (key, payload),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def build_playlists(
     records: list[TrackRecord],
     crawl: CrawlResult,
@@ -1171,6 +1279,7 @@ def build_playlists(
     no_unsorted: bool = False,
     buckets: list[str] | None = None,
     bucket_threshold: float = 0.20,
+    cache_db: Path | None = None,
 ) -> PlaylistPlan:
     if not records:
         return PlaylistPlan(playlists={}, unsorted=[])
@@ -1200,6 +1309,53 @@ def build_playlists(
         tid: math.log((n_stations + 1.0) / count)
         for tid, count in df.items()
     }
+
+    cache_key: str | None = None
+    if cache_db is not None:
+        cache_key = _plan_cache_key(
+            records,
+            station_sets,
+            min_clusters,
+            max_clusters,
+            confidence,
+            split_above,
+            graph_per_artist,
+            no_unsorted,
+        )
+        cached = _load_cached_base(cache_db, cache_key)
+        if cached is not None:
+            surviving, raw_names, cluster_ids, final_paths, unsorted = cached
+            if buckets:
+                return _fold_into_buckets(
+                    surviving,
+                    raw_names,
+                    cluster_ids,
+                    final_paths,
+                    unsorted,
+                    station_sets,
+                    idf,
+                    buckets,
+                    bucket_threshold,
+                )
+            ordered_clusters = sorted(
+                surviving,
+                key=lambda k: (-len(_dedupe_paths(final_paths[k])), raw_names[k], min(cluster_ids[k])),
+            )
+            used_names: set[str] = {"unsorted"}
+            playlists: dict[str, list[Path]] = {}
+            for k in ordered_clusters:
+                base = raw_names[k]
+                name = base
+                suffix = 2
+                while name in used_names:
+                    name = f"{base}-{suffix}"
+                    suffix += 1
+                used_names.add(name)
+                playlists[name] = _dedupe_paths(final_paths[k])
+            return PlaylistPlan(
+                playlists=playlists,
+                unsorted=_dedupe_paths(unsorted),
+            )
 
     record_sc_id, artist_sampled_ids, consistent_norm = _build_record_mappings(
         records, crawl, station_sets
@@ -1456,6 +1612,17 @@ def build_playlists(
             raw_names[new_k] = name
             final_paths[new_k] = paths
             surviving.add(new_k)
+
+    if cache_db is not None and cache_key is not None:
+        _save_cached_base(
+            cache_db,
+            cache_key,
+            surviving,
+            raw_names,
+            cluster_ids,
+            final_paths,
+            unsorted,
+        )
 
     if buckets:
         return _fold_into_buckets(
