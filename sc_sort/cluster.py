@@ -649,6 +649,7 @@ def _name_clusters(
     confidence: float,
     excluded_artists: set[str] | None = None,
     idf: dict[int, float] | None = None,
+    cluster_artists: dict[int, set[str]] | None = None,
 ) -> dict[int, str]:
     votes_by_cluster: dict[int, Counter[str]] = {}
     sources_by_cluster: dict[int, Counter[str]] = {}
@@ -718,6 +719,7 @@ def _name_clusters(
     n_clusters = max(1, len(surviving))
     names: dict[int, str] = {}
     weak_clusters: list[int] = []
+    niche_clusters: list[int] = []
     for k, votes in votes_by_cluster.items():
         if not votes:
             names[k] = "genre"
@@ -736,8 +738,14 @@ def _name_clusters(
         names[k] = winner
         if sources[winner] < 2 and len(cluster_ids[k]) >= 4:
             weak_clusters.append(k)
+        elif (
+            cluster_artists is not None
+            and doc_freq[winner] == 1
+            and len(cluster_artists.get(k, ())) < 3
+        ):
+            niche_clusters.append(k)
 
-    if weak_clusters and idf is not None:
+    if (weak_clusters or niche_clusters) and idf is not None:
         svecs: dict[int, dict[int, float]] = {}
         for k in surviving:
             svec: dict[int, float] = {}
@@ -758,6 +766,18 @@ def _name_clusters(
                     best_sim = sim
                     best_name = names[v]
             if best_name is not None and best_sim >= 0.03:
+                names[k] = best_name
+        for k in niche_clusters:
+            best_name = None
+            best_sim = 0.0
+            for v in strong_ks:
+                if v == k or len(cluster_ids[v]) <= len(cluster_ids[k]):
+                    continue
+                sim = _cosine_sim(svecs[k], svecs[v])
+                if sim > best_sim:
+                    best_sim = sim
+                    best_name = names[v]
+            if best_name is not None and best_sim >= 0.15:
                 names[k] = best_name
     return names
 
@@ -1012,7 +1032,7 @@ def build_playlists(
     confidence: float = 0.25,
     artist_purity: float = 0.75,
     split_above: int = 0,
-    graph_per_artist: int = 8,
+    graph_per_artist: int = 0,
     no_unsorted: bool = False,
     buckets: list[str] | None = None,
     bucket_threshold: float = 0.20,
@@ -1188,6 +1208,14 @@ def build_playlists(
             assigned_meta_items[k].append((exclude_sid, score))
 
     all_clusters = set(range(len(cluster_ids)))
+    initial_cluster_artists: dict[int, set[str]] = {
+        k: {
+            _norm_artist(crawl.local_by_id[sid].artist)
+            for sid in cluster_ids[k]
+            if sid in crawl.local_by_id and _norm_artist(crawl.local_by_id[sid].artist)
+        }
+        for k in all_clusters
+    }
     raw_names = _name_clusters(
         all_clusters,
         cluster_ids,
@@ -1197,6 +1225,7 @@ def build_playlists(
         confidence,
         excluded_artists=excluded_artists,
         idf=idf,
+        cluster_artists=initial_cluster_artists,
     )
 
     cluster_tag_profiles, _ = _build_surviving_tag_profiles(

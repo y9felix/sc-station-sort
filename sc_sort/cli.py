@@ -63,8 +63,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--graph-per-artist",
         type=int,
-        default=8,
-        help="Maximum stations per artist used to build Louvain communities, 0 for unlimited (default: 8)",
+        default=0,
+        help="Maximum stations per artist used to build Louvain communities, 0 for unlimited (default: 0)",
     )
     parser.add_argument(
         "--confidence",
