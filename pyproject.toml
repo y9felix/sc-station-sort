@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sc-station-sort"
+version = "0.2.0"
+description = "Sort local SoundCloud MP3 libraries into genre playlists using listener-driven station co-occurrence."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [{ name = "Felix" }]
+dependencies = []
+
+[project.scripts]
+sc-station-sort = "sc_sort.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["sc_sort*"]
