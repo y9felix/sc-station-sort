@@ -286,14 +286,12 @@ class TestCli(unittest.TestCase):
             self.assertTrue((out_dir / "jungle.m3u8").exists())
             self.assertIn("jungle: 2", stdout_write.getvalue())
 
-    def test_cli_rejects_out_dir_equal_to_music_dir(self):
+    def test_cli_allows_out_dir_equal_to_music_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             music_dir = Path(tmp) / "music"
             music_dir.mkdir()
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                rc = main(["--music-dir", str(music_dir), "--out-dir", str(music_dir)])
-            self.assertNotEqual(rc, 0)
+            rc = main(["--music-dir", str(music_dir), "--out-dir", str(music_dir)])
+            self.assertEqual(rc, 0)
 
     def test_cli_help_exits_zero(self):
         stdout = io.StringIO()

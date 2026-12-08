@@ -1341,6 +1341,97 @@ class TestCluster(unittest.TestCase):
             p4 = build_playlists(recs_changed, crawl, min_clusters=2, max_clusters=2, cache_db=db)
             self.assertIn(Path("/m/c/13.mp3"), p4.unsorted)
 
+    def test_station_neighbor_tags_override_local_joke_tag(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 5)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(5, 9)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "stinkmode", ["stinkmode"]) for i in range(1, 5)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "ambient", ["ambient"]) for i in range(5, 9)},
+            **{tid: SCTrack(tid, f"un{tid}", f"n{tid}", str(tid), "phonk", ["phonk"]) for tid in range(100, 120)},
+        }
+        stations = {
+            **{i: list(range(100, 120)) + [1, 2, 3, 4] for i in range(1, 5)},
+            **{i: [200, 201, 202, 5, 6, 7, 8] for i in range(5, 9)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 9)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25)
+        self.assertIn("phonk", plan.playlists)
+        self.assertNotIn("stinkmode", plan.playlists)
+
+    def test_secondary_tag_disambiguates_duplicate_cluster_names(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 7)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(7, 11)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", []) for i in range(1, 7)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "trashwave", ["witch house"]) for i in range(7, 11)},
+        }
+        stations = {
+            **{i: [101, 102, 103] for i in range(1, 7)},
+            **{i: [201, 202, 203] for i in range(7, 11)},
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 11)}, stations, meta, set())
+        plan = build_playlists(recs, crawl, min_clusters=2, max_clusters=2, confidence=0.25)
+        self.assertIn("trashwave", plan.playlists)
+        self.assertIn("trashwave-witch-house", plan.playlists)
+        self.assertNotIn("trashwave-2", plan.playlists)
+
+    def test_merge_same_genre_clusters_rejects_high_modularity_merge(self):
+        from sc_sort.cluster import _merge_same_genre_clusters
+
+        station_sets = {
+            1: {1, 2, 3, 4, 10, 11, 100, 101},
+            2: {1, 2, 3, 4, 10, 11, 100, 101},
+            3: {1, 2, 3, 4, 10, 11, 100, 101},
+            4: {1, 2, 3, 4, 10, 11, 100, 101},
+            5: {5, 6, 7, 8, 20, 21, 100, 101},
+            6: {5, 6, 7, 8, 20, 21, 100, 101},
+            7: {5, 6, 7, 8, 20, 21, 100, 101},
+            8: {5, 6, 7, 8, 20, 21, 100, 101},
+        }
+        idf = {tid: 1.0 for s in station_sets.values() for tid in s}
+        merged = _merge_same_genre_clusters(
+            [{1, 2, 3, 4}, {5, 6, 7, 8}],
+            station_sets,
+            idf,
+            merge_threshold=0.25,
+        )
+        self.assertEqual(len(merged), 2)
+
+    def test_unsorted_recovers_niche_island_with_mostly_unique_station_tracks(self):
+        recs = (
+            [TrackRecord(Path(f"/m/a{i}/{i}.mp3"), f"a{i}", str(i), f"u{i}") for i in range(1, 11)]
+            + [TrackRecord(Path(f"/m/b{i}/{i}.mp3"), f"b{i}", str(i), f"u{i}") for i in range(11, 21)]
+            + [TrackRecord(Path(f"/m/n{i}/{i}.mp3"), f"n{i}", str(i), f"u{i}") for i in range(21, 24)]
+        )
+        meta = {
+            **{i: SCTrack(i, f"u{i}", f"a{i}", str(i), "trashwave", []) for i in range(1, 11)},
+            **{i: SCTrack(i, f"u{i}", f"b{i}", str(i), "breakcore", []) for i in range(11, 21)},
+            **{i: SCTrack(i, f"u{i}", f"n{i}", str(i), "nichewave", []) for i in range(21, 24)},
+        }
+        stations = {
+            **{i: list(range(1, 11)) + [5001, 5002] for i in range(1, 11)},
+            **{i: list(range(11, 21)) + [6001, 6002] for i in range(11, 21)},
+            21: [7001, 7002] + list(range(8100, 8140)),
+            22: [7001, 7002] + list(range(8200, 8240)),
+            23: [7001, 7002] + list(range(8300, 8340)),
+        }
+        crawl = CrawlResult({i: recs[i - 1] for i in range(1, 24)}, stations, meta, set())
+        plan = build_playlists(
+            recs,
+            crawl,
+            min_clusters=2,
+            max_clusters=2,
+            confidence=0.25,
+            graph_per_artist=0,
+        )
+        self.assertIn("nichewave", plan.playlists)
+        self.assertEqual(len(plan.playlists["nichewave"]), 3)
+        self.assertEqual(plan.unsorted, [])
+
 
 if __name__ == "__main__":
     unittest.main()

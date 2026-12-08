@@ -124,9 +124,6 @@ def main(argv: list[str] | None = None) -> int:
     m3u8gen_bin = args.m3u8gen.expanduser()
 
     buckets = [b.strip() for b in args.buckets.split(",") if b.strip()] if args.buckets else None
-    if out_dir.resolve() == music_dir.resolve() and not buckets:
-        print("error: --out-dir must differ from --music-dir", file=sys.stderr)
-        return 1
     if not music_dir.is_dir():
         print(f"error: music directory not found: {music_dir}", file=sys.stderr)
         return 1
