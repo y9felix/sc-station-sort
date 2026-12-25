@@ -316,7 +316,10 @@ class SoundCloudClient:
             json_payload, missing = row
             if missing or not json_payload:
                 return None
-            return _parse_sc_track(json.loads(json_payload), fallback_url=norm)
+            try:
+                return _parse_sc_track(json.loads(json_payload), fallback_url=norm)
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                pass
 
         if self.offline:
             return None
@@ -373,7 +376,10 @@ class SoundCloudClient:
             conn.close()
         if row is None:
             return None
-        return [int(x) for x in json.loads(row[0])]
+        try:
+            return [int(x) for x in json.loads(row[0])]
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return None
 
     def _save_station_and_full_tracks(
         self, sc_id: int, track_ids: list[int], full_tracks: list[dict[str, Any]]
@@ -586,24 +592,31 @@ class SoundCloudClient:
         conn = self._connect()
         try:
             resolved_by_url: dict[str, SCTrack] = {}
-            needed_ids: set[int] = set()
+            seed_ids: set[int] = set()
             for url, sc_id, payload, missing in conn.execute(
                 "SELECT url, sc_id, json_payload, missing FROM resolved_tracks"
             ):
                 if missing or sc_id is None or url not in urls or not payload:
                     continue
-                track = _parse_sc_track(json.loads(payload))
+                try:
+                    track = _parse_sc_track(json.loads(payload))
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    continue
                 resolved_by_url[url] = track
-                needed_ids.add(sc_id)
+                seed_ids.add(int(sc_id))
 
             stations_by_id: dict[int, list[int]] = {}
-            if needed_ids:
+            needed_ids = set(seed_ids)
+            if seed_ids:
                 for sc_id, tids_json in conn.execute(
                     "SELECT sc_id, track_ids_json FROM stations"
                 ):
-                    if sc_id in needed_ids:
-                        tids = [int(x) for x in json.loads(tids_json)]
-                        stations_by_id[sc_id] = tids
+                    if sc_id in seed_ids:
+                        try:
+                            tids = [int(x) for x in json.loads(tids_json)]
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            continue
+                        stations_by_id[int(sc_id)] = tids
                         needed_ids.update(tids)
 
             meta_by_id: dict[int, SCTrack] = {}
@@ -612,7 +625,10 @@ class SoundCloudClient:
                     "SELECT sc_id, json_payload FROM track_meta"
                 ):
                     if sc_id in needed_ids:
-                        meta_by_id[sc_id] = _parse_sc_track(json.loads(payload))
+                        try:
+                            meta_by_id[int(sc_id)] = _parse_sc_track(json.loads(payload))
+                        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                            continue
             return resolved_by_url, stations_by_id, meta_by_id
         finally:
             conn.close()

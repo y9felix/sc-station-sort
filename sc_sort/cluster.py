@@ -59,7 +59,7 @@ def _build_record_mappings(
     records: list[TrackRecord],
     crawl: CrawlResult,
     station_sets: dict[int, set[int]],
-) -> tuple[dict[Path, int], dict[str, list[int]], set[str]]:
+) -> tuple[dict[Path, int], dict[str, list[int]]]:
     path_to_id: dict[Path, int] = {}
     url_to_id: dict[str, int] = {}
 
@@ -100,8 +100,7 @@ def _build_record_mappings(
             seen.add(sc_id)
             artist_sampled_ids.setdefault(norm_art, []).append(sc_id)
 
-    consistent_norm = {_norm_artist(a) for a in crawl.consistent_artists if _norm_artist(a)}
-    return record_sc_id, artist_sampled_ids, consistent_norm
+    return record_sc_id, artist_sampled_ids
 
 
 def _build_excluded_artists(crawl: CrawlResult, records: list[TrackRecord]) -> set[str]:
@@ -137,14 +136,6 @@ def _extract_specific_tags(track: SCTrack, excluded_artists: set[str]) -> set[st
             continue
         result.add(tok)
     return result
-
-
-def _build_tag_sets(crawl: CrawlResult, records: list[TrackRecord]) -> dict[int, set[str]]:
-    excluded_artists = _build_excluded_artists(crawl, records)
-    return {
-        sc_id: _extract_specific_tags(meta, excluded_artists)
-        for sc_id, meta in crawl.track_meta.items()
-    }
 
 
 def _build_station_weights(stations: dict[int, list[int]]) -> dict[int, dict[int, float]]:
@@ -417,46 +408,6 @@ def _select_clusters(
             key=lambda c: (-sum(node_weights[u] for u in c), min(c)),
         )[:max_clusters]
     return best_valid
-
-
-def _has_competing_genres(
-    cluster: list[int],
-    graph_ids: list[int],
-    tag_sets: dict[int, set[str]],
-) -> bool:
-    counts: Counter[str] = Counter()
-    seed_tags: list[set[str]] = []
-    for u in cluster:
-        tset = tag_sets.get(graph_ids[u])
-        if tset:
-            seed_tags.append(tset)
-            for tag in tset:
-                counts[tag] += 1
-    frequent = [(tag, cnt) for tag, cnt in counts.most_common() if cnt >= 6]
-    if len(frequent) < 2:
-        return False
-    top_tag, top_cnt = frequent[0]
-    for other_tag, other_cnt in frequent[1:]:
-        if other_cnt < 0.35 * top_cnt:
-            break
-        co_occur = sum(1 for tset in seed_tags if top_tag in tset and other_tag in tset)
-        if co_occur < 0.25 * other_cnt:
-            return True
-    return False
-
-
-def _artist_has_conflicting_tags(
-    sids: list[int] | tuple[int, ...],
-    tag_sets: dict[int, set[str]],
-) -> bool:
-    non_empty = [tag_sets[sid] for sid in sids if tag_sets.get(sid)]
-    if len(non_empty) < 2:
-        return False
-    for i in range(len(non_empty)):
-        for j in range(i + 1, len(non_empty)):
-            if non_empty[i].isdisjoint(non_empty[j]):
-                return True
-    return False
 
 
 def _split_low_cohesion_clusters(
@@ -900,7 +851,6 @@ def _merge_same_genre_clusters(
     station_sets: dict[int, set[int]],
     idf: dict[int, float],
     merge_threshold: float = 0.35,
-    station_weights: dict[int, dict[int, float]] | None = None,
     adj: list[dict[int, float]] | None = None,
     sid_to_idx: dict[int, int] | None = None,
 ) -> list[set[int]]:
@@ -967,7 +917,7 @@ def _build_surviving_tag_profiles(
     cluster_ids: list[set[int]],
     station_sets: dict[int, set[int]],
     tag_sets: dict[int, set[str]],
-) -> tuple[dict[int, dict[str, float]], dict[int, set[str]]]:
+) -> dict[int, dict[str, float]]:
     raw_tags: dict[int, Counter[str]] = {}
     tag_df: Counter[str] = Counter()
     for k in surviving:
@@ -984,54 +934,16 @@ def _build_surviving_tag_profiles(
 
     n_surv = max(1, len(surviving))
     profiles: dict[int, dict[str, float]] = {}
-    core_tags: dict[int, set[str]] = {}
     for k, tcounts in raw_tags.items():
         if not tcounts:
             profiles[k] = {}
-            core_tags[k] = set()
             continue
         weighted = {
             tag: cnt * (math.log((1.0 + n_surv) / (1.0 + tag_df[tag])) + 0.5)
             for tag, cnt in tcounts.items()
         }
-        normed = _l2_normalize(weighted)
-        profiles[k] = normed
-        top = max(normed.values())
-        core_tags[k] = {tag for tag, val in normed.items() if val >= 0.1 * top}
-    return profiles, core_tags
-
-
-def _assign_tier3(
-    sc_id: int | None,
-    norm_art: str,
-    surviving: set[int],
-    tag_sets: dict[int, set[str]],
-    cluster_tag_profiles: dict[int, dict[str, float]],
-    cluster_core_tags: dict[int, set[str]],
-    inferred_artist_cluster: dict[str, int],
-) -> list[int]:
-    inferred_k = inferred_artist_cluster.get(norm_art)
-    t_rec = tag_sets.get(sc_id, set()) if sc_id is not None else set()
-    if t_rec:
-        rec_vec = _l2_normalize({tag: 1.0 for tag in t_rec})
-        tag_scores = sorted(
-            ((_cosine_sim(rec_vec, cluster_tag_profiles[k]), k) for k in surviving),
-            key=lambda item: (-item[0], item[1]),
-        )
-        if tag_scores:
-            best_score, best_k = tag_scores[0]
-            second_score = tag_scores[1][0] if len(tag_scores) > 1 else 0.0
-            if best_score >= 0.50 and (
-                second_score == 0.0 or best_score >= 2.0 * second_score
-            ):
-                return [best_k]
-        if inferred_k is not None:
-            core = cluster_core_tags.get(inferred_k, set())
-            if core and t_rec.isdisjoint(core):
-                return []
-    if inferred_k is not None:
-        return [inferred_k]
-    return []
+        profiles[k] = _l2_normalize(weighted)
+    return profiles
 
 
 def _assign_remaining_unsorted(
@@ -1236,7 +1148,6 @@ def _recover_unsorted_clusters(
         meta_items: list[tuple[int | None, float]] = []
         arts: set[str] = set()
         valid_sids: set[int] = set()
-        sims: list[float] = []
         for sid in cids:
             svec = sid_vecs[sid]
             loo = _l2_normalize(
@@ -1254,9 +1165,8 @@ def _recover_unsorted_clusters(
                     norm_art = _norm_artist(rec.artist)
                     if norm_art:
                         arts.add(norm_art)
-                    sims.append(sim)
                 valid_sids.add(sid)
-        if len(members) >= 3 and (sum(sims) / len(sims)) >= 0.05:
+        if len(members) >= 3:
             kept_cids.append(valid_sids)
             kept_paths.append(members)
             kept_meta.append(meta_items)
@@ -1312,7 +1222,8 @@ def _recover_unsorted_clusters(
 
 def _plan_cache_key(
     records: list[TrackRecord],
-    station_sets: dict[int, set[int]],
+    stations: dict[int, list[int]],
+    track_meta: dict[int, SCTrack],
     min_clusters: int,
     max_clusters: int,
     confidence: float,
@@ -1324,7 +1235,7 @@ def _plan_cache_key(
     h.update(
         json.dumps(
             [
-                "v2",
+                "v3",
                 min_clusters,
                 max_clusters,
                 confidence,
@@ -1337,11 +1248,22 @@ def _plan_cache_key(
     for rec in sorted(records, key=lambda r: str(r.path)):
         h.update(str(rec.path).encode("utf-8", "surrogateescape"))
         h.update(b"\0")
+        h.update(rec.artist.encode("utf-8", "surrogateescape"))
+        h.update(b"\0")
         h.update((rec.sc_url or "").encode("utf-8", "surrogateescape"))
         h.update(b"\n")
-    for sid in sorted(station_sets):
+    for sid in sorted(stations):
         h.update(f"{sid}:".encode())
-        h.update(",".join(str(t) for t in sorted(station_sets[sid])).encode())
+        h.update(",".join(str(t) for t in stations[sid]).encode())
+        h.update(b"\n")
+    for tid in sorted(track_meta):
+        meta = track_meta[tid]
+        h.update(
+            json.dumps(
+                [tid, meta.artist, meta.title, meta.genre, meta.tags],
+                separators=(",", ":"),
+            ).encode("utf-8", "surrogateescape")
+        )
         h.update(b"\n")
     return h.hexdigest()
 
@@ -1352,28 +1274,31 @@ def _load_cached_base(
 ) -> tuple[set[int], dict[int, str], list[set[int]], dict[int, list[Path]], list[Path], dict[int, list[str]]] | None:
     if not cache_db.is_file():
         return None
-    conn = sqlite3.connect(cache_db)
     try:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS plan_cache ("
-            "cache_key TEXT PRIMARY KEY, "
-            "payload_json TEXT NOT NULL)"
-        )
-        row = conn.execute(
-            "SELECT payload_json FROM plan_cache WHERE cache_key = ?",
-            (key,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if not row:
+        conn = sqlite3.connect(cache_db)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS plan_cache ("
+                "cache_key TEXT PRIMARY KEY, "
+                "payload_json TEXT NOT NULL)"
+            )
+            row = conn.execute(
+                "SELECT payload_json FROM plan_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        surviving = {int(k) for k in data["surviving"]}
+        raw_names = {int(k): str(v) for k, v in data["raw_names"].items()}
+        cluster_ids = [{int(x) for x in c} for c in data["cluster_ids"]]
+        final_paths = {int(k): [Path(p) for p in paths] for k, paths in data["final_paths"].items()}
+        unsorted = [Path(p) for p in data["unsorted"]]
+        secondary_tags = {int(k): list(tags) for k, tags in data.get("secondary_tags", {}).items()}
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError, sqlite3.DatabaseError):
         return None
-    data = json.loads(row[0])
-    surviving = set(data["surviving"])
-    raw_names = {int(k): v for k, v in data["raw_names"].items()}
-    cluster_ids = [set(c) for c in data["cluster_ids"]]
-    final_paths = {int(k): [Path(p) for p in paths] for k, paths in data["final_paths"].items()}
-    unsorted = [Path(p) for p in data["unsorted"]]
-    secondary_tags = {int(k): list(tags) for k, tags in data.get("secondary_tags", {}).items()}
     return surviving, raw_names, cluster_ids, final_paths, unsorted, secondary_tags
 
 
@@ -1477,7 +1402,6 @@ def build_playlists(
     min_clusters = max(1, min_clusters)
     if max_clusters > 0:
         max_clusters = max(min_clusters, max_clusters)
-    min_cluster_size = max(2, len(records) // 200)
 
     station_weights = _build_station_weights(crawl.stations)
     station_sets = {sid: set(w.keys()) for sid, w in station_weights.items()}
@@ -1501,7 +1425,8 @@ def build_playlists(
     if cache_db is not None:
         cache_key = _plan_cache_key(
             records,
-            station_sets,
+            crawl.stations,
+            crawl.track_meta,
             min_clusters,
             max_clusters,
             confidence,
@@ -1533,7 +1458,7 @@ def build_playlists(
                 secondary_tags=secondary_tags,
             )
 
-    record_sc_id, artist_sampled_ids, consistent_norm = _build_record_mappings(
+    record_sc_id, artist_sampled_ids = _build_record_mappings(
         records, crawl, station_sets
     )
 
@@ -1593,11 +1518,6 @@ def build_playlists(
         sc_id: _extract_specific_tags(meta, excluded_artists)
         for sc_id, meta in crawl.track_meta.items()
     }
-    primary_genre_sets: dict[int, set[str]] = {}
-    for sc_id, meta in crawl.track_meta.items():
-        tok = _normalize_token(meta.genre)
-        if tok and not tok.isdigit() and tok not in _UMBRELLA_TAGS and tok not in _GENERIC_GENRES and tok not in excluded_artists:
-            primary_genre_sets[sc_id] = {tok}
     adj, two_m = _build_idf_graph(graph_ids, station_sets, idf, station_weights=station_weights)
     split_min_size = max(2, len(graph_ids) // 200)
     selected = _select_clusters(
@@ -1629,7 +1549,6 @@ def build_playlists(
         cluster_ids,
         station_sets,
         idf,
-        station_weights=station_weights,
         adj=adj,
         sid_to_idx=sid_to_idx,
     )
@@ -1644,7 +1563,6 @@ def build_playlists(
                 total_tf[tid] += 1
         cluster_tf.append(ctf)
 
-    assigned_paths: list[list[Path]] = [[] for _ in cluster_ids]
     assigned_meta_items: list[list[tuple[int | None, float]]] = [
         [] for _ in cluster_ids
     ]
@@ -1675,7 +1593,6 @@ def build_playlists(
         record_clusters.append((rec, qualifying))
         record_scores.append(scores)
         for k, score in qualifying:
-            assigned_paths[k].append(rec.path)
             assigned_meta_items[k].append((exclude_sid, score))
 
     all_clusters = set(range(len(cluster_ids)))
@@ -1700,10 +1617,6 @@ def build_playlists(
         cluster_artists=initial_cluster_artists,
         station_weights=station_weights,
         secondary_tags_out=secondary_tags,
-    )
-
-    cluster_tag_profiles, _ = _build_surviving_tag_profiles(
-        all_clusters, cluster_ids, station_sets, tag_sets
     )
 
     candidate_paths: dict[int, list[Path]] = {k: [] for k in all_clusters}
@@ -1736,8 +1649,8 @@ def build_playlists(
     surviving = {
         k
         for k, paths in candidate_paths.items()
-        if len(_dedupe_paths(paths)) >= 2
-        and (not prune_one_artist or len(cluster_artists[k]) >= 2 or len(_dedupe_paths(paths)) > 20)
+        if (n_paths := len(_dedupe_paths(paths))) >= 2
+        and (not prune_one_artist or len(cluster_artists[k]) >= 2 or n_paths > 20)
     }
 
     unsorted: list[Path] = []
@@ -1763,6 +1676,9 @@ def build_playlists(
                 final_paths[k].append(rec.path)
 
     if no_unsorted and surviving and unsorted_recs:
+        cluster_tag_profiles = _build_surviving_tag_profiles(
+            all_clusters, cluster_ids, station_sets, tag_sets
+        )
         _assign_remaining_unsorted(
             unsorted_recs,
             surviving,

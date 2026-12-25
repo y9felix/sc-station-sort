@@ -1432,6 +1432,34 @@ class TestCluster(unittest.TestCase):
         self.assertEqual(len(plan.playlists["nichewave"]), 3)
         self.assertEqual(plan.unsorted, [])
 
+    def test_plan_cache_key_sensitive_to_rank_order_and_track_meta(self):
+        from sc_sort.cluster import _plan_cache_key
+
+        recs = [TrackRecord(Path("/m/a/1.mp3"), "a", "1", "u1")]
+        meta_a = {1: SCTrack(1, "u1", "a", "1", "dnb", ["neuro"])}
+        meta_b = {1: SCTrack(1, "u1", "a", "1", "phonk", ["drift"])}
+        key1 = _plan_cache_key(recs, {1: [10, 20, 30]}, meta_a, 2, 0, 0.25, 0, 0, False)
+        key_rank = _plan_cache_key(recs, {1: [30, 20, 10]}, meta_a, 2, 0, 0.25, 0, 0, False)
+        key_meta = _plan_cache_key(recs, {1: [10, 20, 30]}, meta_b, 2, 0, 0.25, 0, 0, False)
+        self.assertNotEqual(key1, key_rank)
+        self.assertNotEqual(key1, key_meta)
+
+    def test_load_cached_base_handles_corrupt_json(self):
+        import sqlite3
+        import tempfile
+        from sc_sort.cluster import _load_cached_base
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "cache.sqlite"
+            conn = sqlite3.connect(db)
+            conn.execute(
+                "CREATE TABLE plan_cache (cache_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO plan_cache VALUES ('k1', '{not json')")
+            conn.commit()
+            conn.close()
+            self.assertIsNone(_load_cached_base(db, "k1"))
+
 
 if __name__ == "__main__":
     unittest.main()

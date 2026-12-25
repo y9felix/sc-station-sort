@@ -63,6 +63,8 @@ def write_playlists(
     if plan.unsorted:
         unsorted_paths = sorted(dict.fromkeys(plan.unsorted), key=str)
         if unsorted_paths:
+            if unsorted_name in plan.playlists:
+                raise ValueError(f"playlist name collides with unsorted name: {unsorted_name!r}")
             entries.append((unsorted_name, unsorted_paths))
 
     counts: dict[str, int] = {}

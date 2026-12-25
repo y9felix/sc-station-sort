@@ -6,7 +6,7 @@ Uploader tags on SoundCloud are noisy and often joke-labeled. `sc-station-sort` 
 
 ## How it works
 
-1. **Index (`sc_sort/indexer.py`):** Scans `<music-dir>/<artist>/*.mp3` and extracts SoundCloud track URLs from ID3 metadata (`WOAS`, `WOAF`, `WOAR`, `WXXX`, `COMM`, `TXXX`). Results are cached by file `mtime_ns` in SQLite.
+1. **Index (`sc_sort/indexer.py`):** Scans `<music-dir>/<artist>/*.mp3` and extracts SoundCloud track URLs from ID3 metadata (`TXXX` `purl`/`comment`, `COMM`), with an `ffprobe` fallback. Results are cached by file `mtime_ns` in SQLite.
 2. **Crawl (`sc_sort/crawler.py`):** Samples tracks per artist (or crawls every track with `--crawl-all`) and fetches each track's 50-track SoundCloud related station and track metadata into `~/.cache/sc-station-sort/cache.sqlite`.
 3. **Cluster (`sc_sort/cluster.py`):**
    - Weights station entries by rank (`1 / log2(rank + 2)`) and IDF across all crawled stations.
